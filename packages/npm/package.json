@@ -1,6 +1,6 @@
 {
   "name": "@n6k.io/db",
-  "version": "0.13.6",
+  "version": "0.13.7",
   "description": "DuckDB-wasm driver for the n6k extension",
   "license": "MIT",
   "type": "module",
