@@ -166,6 +166,14 @@ export async function setupBrowserDuckdb(
   page.on("pageerror", (e) => {
     console.error("[browser pageerror]", e.message);
   });
+  if (process.env.N6K_DEBUG) {
+    await page.addInitScript(() => {
+      globalThis.N6K_DEBUG = true;
+    });
+    page.on("console", (m) => {
+      console.log(`[browser ${m.type()}]`, m.text());
+    });
+  }
 
   await page.addInitScript(
     ({ url, bundle, maxThreads }) => {
