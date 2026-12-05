@@ -2,6 +2,10 @@
 
 #ifdef WASM_LOADABLE_EXTENSIONS
 
+#include "n6k_wasm_debug.hpp"
+
+#include <chrono>
+#include <emscripten/threading.h>
 #include <exception>
 #include <vector>
 
@@ -16,7 +20,11 @@ N6kIoThread &N6kIoThread::Instance() {
 }
 
 N6kIoThread::N6kIoThread() {
-	thread_ = std::thread([this] { Loop(); });
+	thread_ = std::thread([this] {
+		DebugLog("io", "thread started");
+		Loop();
+		DebugLog("io", "thread stopped");
+	});
 }
 
 N6kIoThread::~N6kIoThread() {
@@ -46,6 +54,7 @@ N6kIoThread::Handle N6kIoThread::Register(Registration reg) {
 		auto ch = std::make_shared<Channel>();
 		ch->reg = std::move(reg);
 		channels_[h] = std::move(ch);
+		DebugLog("io", "register channel %llu (channels=%zu)", static_cast<unsigned long long>(h), channels_.size());
 	}
 	// Wake the I/O thread to pick up the new channel and drain any frames the pump delivered before
 	// the transport finished registering (e.g. a fast handshake reply).
@@ -83,14 +92,22 @@ void N6kIoThread::UnregisterAndAwaitQuiesce(Handle h) {
 	// sets quiesced only once it has re-snapshotted WITHOUT this channel, so on return the I/O thread
 	// will never touch ring1 again and the caller may Close + free it.
 	BumpDoorbell();
-	quiesce_cv_.wait(lk, [&] { return ch->quiesced; });
+	DebugLog("io", "unregister channel %llu: awaiting quiesce", static_cast<unsigned long long>(h));
+	int waited_s = 0;
+	while (!quiesce_cv_.wait_for(lk, std::chrono::seconds(1), [&] { return ch->quiesced; })) {
+		DebugLog("io", "unregister channel %llu: still awaiting quiesce after %ds", static_cast<unsigned long long>(h),
+		         ++waited_s);
+	}
 	channels_.erase(h); // re-lookup by key (do not reuse `it`; the map may have rehashed)
+	DebugLog("io", "unregister channel %llu: quiesced (channels=%zu)", static_cast<unsigned long long>(h),
+	         channels_.size());
 }
 
 void N6kIoThread::RetireChannelWithClose(Channel &ch, const char *reason) {
 	// Retire the channel from draining and surface the close to the transport exactly once. Left in the
 	// registry (defunct) until the transport Unregisters — the transport owns the ring's lifetime.
 	ch.defunct = true;
+	DebugLog("io", "retire channel: %s", reason);
 	if (ch.close_fired) {
 		return;
 	}
@@ -135,6 +152,8 @@ bool N6kIoThread::DrainOutbound(Channel &ch) {
 
 void N6kIoThread::Loop() {
 	std::vector<uint8_t> buf(65536);
+	// Consecutive parks with no progress; each is bounded at 250ms.
+	uint32_t idle_parks = 0;
 	for (;;) {
 		// Sample the doorbell BEFORE draining so a bump landing in the drain->park gap makes the park
 		// return not-equal immediately (lost-wakeup safe).
@@ -205,10 +224,19 @@ void N6kIoThread::Loop() {
 			}
 		}
 
-		if (!progress) {
+		if (progress) {
+			if (idle_parks >= 20) {
+				DebugLog("io", "active after %u idle parks", idle_parks);
+			}
+			idle_parks = 0;
+		} else {
+			if (++idle_parks % 20 == 0) {
+				DebugLog("io", "idle: %u parks (~%us), %zu channels", idle_parks, idle_parks / 4, snapshot.size());
+			}
 			// Park on the doorbell, bounded so a pending retirement is still noticed within the timeout even if
-			// a notify is missed.
-			__builtin_wasm_memory_atomic_wait32(&doorbell_, seen, static_cast<int64_t>(250) * 1000000);
+			// a notify is missed. Not the raw wasm wait: emscripten_futex_wait marks this thread sleeping and
+			// drains the dlopen queue, without which a LOAD after the first ATTACH waits on this thread forever.
+			emscripten_futex_wait(&doorbell_, static_cast<uint32_t>(seen), 250.0);
 		}
 	}
 }

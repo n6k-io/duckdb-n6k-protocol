@@ -5,6 +5,7 @@
 #include "n6k_glue_generated.hpp"
 #include "n6k_pump_thread.hpp"
 #include "n6k_str_utils.hpp"
+#include "n6k_wasm_debug.hpp"
 #include "n6k_wasm_main_thread.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -44,6 +45,8 @@ void VsockTransport::Start(MessageFn on_message, CloseFn on_close, OpenFn on_ope
 	std::memset(ring, 0, N6K_VSOCK_CHANNEL_BYTES);
 	const auto ring_ptr = reinterpret_cast<uintptr_t>(ring);
 	MakeVsockChannelRings(ring_ptr, ring0_, ring1_);
+
+	RunScriptOnMain("n6k.debugWord(" + std::to_string(reinterpret_cast<uintptr_t>(DebugWordAddress())) + ")");
 
 	N6kIoThread::Registration reg;
 	reg.ring0 = ring0_;

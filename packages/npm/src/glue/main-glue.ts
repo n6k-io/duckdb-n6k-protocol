@@ -1,7 +1,12 @@
 // Installed by LOAD n6k_client on duckdb-wasm's main worker: the `globalThis.n6k` API the extension calls, and
 // the control channel to the page. Works without a page: until `n6k-init` arrives, page-bound messages drop.
 
-import { applyHostDebugFlag, createLogger, setLogInstance } from "../logger";
+import {
+  applyHostDebugFlag,
+  createLogger,
+  isDebugEnabled,
+  setLogInstance,
+} from "../logger";
 import { createVsockRegistry } from "../virtual-socket/duckdb-glue";
 import { N6K_PROTOCOL_VERSION } from "../ws-framing";
 import { PUMP_CLOSED, PUMP_OPENED, PUMP_RELEASED } from "./pump-status";
@@ -36,6 +41,8 @@ export type N6kApi = {
   catalogJoined(connectionId: string, catalog: string): void;
   catalogLeft(connectionId: string, catalog: string): void;
   invalidated(catalog: string, schemas: string): void;
+  // The int32 C++'s own threads read to gate their console logging; mirrors N6K_DEBUG.
+  debugWord(ptr: number): void;
 };
 
 declare global {
@@ -87,6 +94,10 @@ export function installMainGlue(
   // Dialed transports' doorbells, for n6k-reconnect.
   const doorbellOf = new Map<string, number>();
   const registered = new Map<string, Registered>();
+  let debugWord: Int32Array | null = null;
+  const syncDebugWord = () => {
+    if (debugWord) Atomics.store(debugWord, 0, isDebugEnabled() ? 1 : 0);
+  };
 
   const openChannel = (key: string, ringPtr: number, doorbellPtr: number) => {
     if (!(ringPtr > 0) || !(doorbellPtr > 0)) {
@@ -198,6 +209,11 @@ export function installMainGlue(
         catalog,
         schemas: schemas.split(",").filter(Boolean),
       }),
+
+    debugWord(ptr) {
+      debugWord = new Int32Array(memory.buffer, ptr, 1);
+      syncDebugWord();
+    },
   };
   globalThis.n6k = api;
 
@@ -218,6 +234,7 @@ export function installMainGlue(
           return;
         }
         applyHostDebugFlag(init.debug);
+        syncDebugWord();
         if (init.instanceId !== undefined) setLogInstance(init.instanceId);
         api.npmVersion = init.npmVersion;
         port = init.n6kPort;
