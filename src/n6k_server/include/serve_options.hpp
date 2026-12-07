@@ -21,6 +21,10 @@ struct ServeOptions {
 	// in arrival order. Past MAX_QUEUED_TEXT waiting, a request is answered -32000 instead; text from a client not
 	// granted an app capability is dropped. None: a JSON-RPC request is answered -32601.
 	std::string on_text;
+	// (session UUID, event VARCHAR) -> ignored. `event` is a JSON object, one per REQ once it has ended, including
+	// REQs answered without running and REQs forwarded upstream. One thread per connection calls it, in end order;
+	// past MAX_QUEUED_REQUEST_EVENTS waiting, an event is dropped.
+	std::string on_request;
 	// (session UUID, catalog VARCHAR) -> VARCHAR or NULL. Set, an OPEN of an unknown catalog parks until it returns,
 	// unless MAX_CONCURRENT_REQS catalogs are already resolving (OPEN_ERR at once). OPENs still parked then get
 	// OPEN_ERR: "not found" when it returned NULL or empty, else "failed to resolve" with the returned text, or

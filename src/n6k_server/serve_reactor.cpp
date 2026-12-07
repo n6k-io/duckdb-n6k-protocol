@@ -5,10 +5,12 @@
 #include "crossing_far.hpp"
 #include "n6k_exception_types.hpp"
 #include "n6k_link.hpp"
+#include "n6k_op_name.hpp"
 #include "n6k_served.hpp"
 #include "n6k_ws_log.hpp"
 #include "n6k_sql_builder.hpp"
 #include "n6k_stream_framing.hpp"
+#include "n6k_yyjson_util.hpp"
 #include "n6k_protocol_generated.hpp"
 #include "request_handlers.hpp"
 #include "serve_handshake.hpp"
@@ -42,6 +44,169 @@ static constexpr size_t MAX_QUEUED_OUT_BYTES = static_cast<size_t>(256) << 20;
 
 // JSON-RPC messages waiting for on_text; past it the client gets a busy error instead.
 static constexpr size_t MAX_QUEUED_TEXT = 64;
+
+static constexpr size_t MAX_QUEUED_REQUEST_EVENTS = 4096;
+static constexpr size_t MAX_REQUEST_SUBJECT_BYTES = 4096;
+
+// Cut on a UTF-8 boundary.
+static std::string TruncateUtf8(std::string text, size_t max_bytes) {
+	if (text.size() <= max_bytes) {
+		return text;
+	}
+	size_t end = max_bytes;
+	while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) {
+		end--;
+	}
+	text.resize(end);
+	return text;
+}
+
+static RequestOrigin OriginOf(const msgpack::object &header, uint8_t op) {
+	RequestOrigin origin;
+	origin.op = op;
+	origin.received = std::chrono::steady_clock::now();
+	origin.received_unix_ms =
+	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+	        .count();
+	auto sql = GetStr(header, "sql");
+	if (!sql.empty()) {
+		origin.subject = TruncateUtf8(std::move(sql), MAX_REQUEST_SUBJECT_BYTES);
+		origin.subject_is_sql = true;
+		return origin;
+	}
+	auto schema = GetStr(header, "schema");
+	auto name = GetStr(header, "table");
+	if (name.empty()) {
+		name = GetStr(header, "function");
+	}
+	if (name.empty()) {
+		name = GetStr(header, "name");
+	}
+	auto subject = schema.empty() ? name : name.empty() ? schema : schema + "." + name;
+	origin.subject = TruncateUtf8(std::move(subject), MAX_REQUEST_SUBJECT_BYTES);
+	return origin;
+}
+
+static int64_t MsSince(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to) {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
+}
+
+static const char *OutcomeName(RequestEnd::Outcome outcome) {
+	switch (outcome) {
+	case RequestEnd::Outcome::OK:
+		return "ok";
+	case RequestEnd::Outcome::FAILED:
+		return "error";
+	case RequestEnd::Outcome::CANCELLED:
+		return "cancelled";
+	case RequestEnd::Outcome::ABORTED:
+		return "aborted";
+	}
+	return "unknown";
+}
+
+static const char *EndedByName(RequestEnd::By by) {
+	switch (by) {
+	case RequestEnd::By::SELF:
+		return "self";
+	case RequestEnd::By::CLIENT:
+		return "client";
+	case RequestEnd::By::HOST:
+		return "host";
+	case RequestEnd::By::IDLE:
+		return "idle";
+	case RequestEnd::By::EVICT:
+		return "evict";
+	case RequestEnd::By::SHUTDOWN:
+		return "shutdown";
+	case RequestEnd::By::INLINE:
+		return "inline";
+	}
+	return "unknown";
+}
+
+static std::string RequestEventJson(const RequestEvent &event) {
+	auto *doc = duckdb_yyjson::yyjson_mut_doc_new(nullptr);
+	auto *root = duckdb_yyjson::yyjson_mut_obj(doc);
+	duckdb_yyjson::yyjson_mut_doc_set_root(doc, root);
+	auto add_str = [&](const char *key, const std::string &value) {
+		duckdb_yyjson::yyjson_mut_obj_add_strncpy(doc, root, key, value.c_str(), value.size());
+	};
+	auto add_int_or_null = [&](const char *key, int64_t value) {
+		if (value < 0) {
+			duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, key);
+		} else {
+			duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, key, value);
+		}
+	};
+	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "ns", event.ns);
+	duckdb_yyjson::yyjson_mut_obj_add_uint(doc, root, "req_id", event.req_id);
+	duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "op", OpName(event.origin.op));
+	add_str("catalog", event.catalog);
+	if (event.origin.subject_is_sql) {
+		add_str("sql", event.origin.subject);
+		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "target");
+	} else {
+		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "sql");
+		if (event.origin.subject.empty()) {
+			duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "target");
+		} else {
+			add_str("target", event.origin.subject);
+		}
+	}
+	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "start_ts", event.origin.received_unix_ms);
+	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "duration_ms", event.duration_ms);
+	add_int_or_null("queue_ms", event.queue_ms);
+	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "parked_ms", event.parked_ms);
+	add_int_or_null("rows", event.rows);
+	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "bytes", event.bytes);
+	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "frames", event.frames);
+	duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "outcome", OutcomeName(event.end.outcome));
+	duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "ended_by", EndedByName(event.end.by));
+	duckdb_yyjson::yyjson_mut_obj_add_bool(doc, root, "forwarded", event.forwarded);
+	if (event.end.outcome == RequestEnd::Outcome::FAILED) {
+		add_str("error_type", event.end.error_type);
+		add_str("error_msg", event.end.error_msg);
+	} else {
+		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "error_type");
+		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "error_msg");
+	}
+	duckdb_yyjson::yyjson_mut_obj_add_bool(doc, root, "retriable", event.end.retriable);
+	return SerializeJsonDocAndFree(doc);
+}
+
+static bool IsResponseFrame(FrameType type) {
+	return type == FrameType::RESP_SCHEMA || type == FrameType::RESP_CHUNK || type == FrameType::RESP_END ||
+	       type == FrameType::ERR;
+}
+
+static bool GetFlag(const msgpack::object &header, const char *key) {
+	const msgpack::object *value = FindKey(header, key);
+	return value && value->type == msgpack::type::BOOLEAN && value->via.boolean;
+}
+
+// The upstream's terminal frame for a forwarded request.
+static RequestEnd ForwardedEnd(FrameType type, const msgpack::object &header) {
+	if (type == FrameType::ERR) {
+		return RequestEnd::Error(GetStr(header, "exception_type"), GetStr(header, "exception_message"),
+		                         GetFlag(header, "retriable"), RequestEnd::By::SELF);
+	}
+	if (GetFlag(header, "cancelled")) {
+		return RequestEnd::Cancelled(RequestEnd::By::CLIENT);
+	}
+	return RequestEnd::Ok();
+}
+
+static RequestEvent InlineEvent(int64_t ns, uint32_t req_id, const std::string &catalog, const RequestOrigin &origin,
+                                RequestEnd end) {
+	RequestEvent event;
+	event.ns = ns;
+	event.req_id = req_id;
+	event.catalog = catalog;
+	event.origin = origin;
+	event.end = std::move(end);
+	return event;
+}
 
 // How long AwaitServe waits for the serve of its session to register.
 static constexpr int RESOLVE_REGISTER_WAIT_MS = 10000;
@@ -155,17 +320,28 @@ void ServeReactor::SendJsonRpc(std::string message) {
 void ServeReactor::SendForRequest(RequestSlot &slot, std::string frame) {
 	std::lock_guard<std::mutex> lk(slot.mu);
 	if (!slot.ended) {
+		slot.bytes += static_cast<int64_t>(frame.size());
+		slot.frames++;
 		SendFrame(std::move(frame));
 	}
 }
 
-void ServeReactor::EndRequest(RequestSlot &slot, std::string terminal) {
+void ServeReactor::EndRequest(RequestSlot &slot, std::string terminal, RequestEnd end) {
 	std::lock_guard<std::mutex> lk(slot.mu);
 	if (slot.ended) {
 		return;
 	}
 	slot.ended = true;
 	slot.cancel.store(true);
+	if (end.outcome == RequestEnd::Outcome::CANCELLED && end.by == RequestEnd::By::SELF) {
+		end.by = slot.cancelled_by;
+		if (end.by == RequestEnd::By::SELF && stopping_.load()) {
+			end.by = RequestEnd::By::SHUTDOWN;
+		}
+	}
+	slot.end = std::move(end);
+	slot.bytes += static_cast<int64_t>(terminal.size());
+	slot.frames++;
 	SendFrame(std::move(terminal));
 }
 
@@ -179,15 +355,7 @@ void ServeReactor::SendText(std::string text) {
 // RFC 6455 caps a close reason at 123 bytes; cut on a UTF-8 boundary.
 static std::string CloseReason(std::string reason) {
 	static constexpr size_t MAX_CLOSE_REASON_BYTES = 123;
-	if (reason.size() <= MAX_CLOSE_REASON_BYTES) {
-		return reason;
-	}
-	size_t end = MAX_CLOSE_REASON_BYTES;
-	while (end > 0 && (static_cast<unsigned char>(reason[end]) & 0xC0) == 0x80) {
-		end--;
-	}
-	reason.resize(end);
-	return reason;
+	return TruncateUtf8(std::move(reason), MAX_CLOSE_REASON_BYTES);
 }
 
 bool ServeReactor::EnqueueOut(OutFrame frame) {
@@ -617,6 +785,7 @@ int64_t ServeReactor::CancelInflight(const std::string &catalog) {
 			{
 				std::lock_guard<std::mutex> slk(slot.mu);
 				slot.cancel.store(true);
+				slot.cancelled_by = RequestEnd::By::HOST;
 				ctx = slot.context;
 			}
 			QueueParked(entry.second, RequestTask::Kind::CANCEL);
@@ -666,10 +835,13 @@ bool ServeReactor::CancelHeld(int64_t ns, uint32_t req_id) {
 		auto &reqs = entry.second;
 		for (auto it = reqs.begin(); it != reqs.end(); ++it) {
 			if (it->sess.ns == ns && it->req_id == req_id) {
+				auto req = std::move(*it);
 				reqs.erase(it);
 				held_count_--;
 				cancels_.fetch_add(1);
-				SendFrame(PackRespEndCancelled(FrameTarget {ns, req_id}));
+				AnswerInline(InlineEvent(ns, req_id, req.sess.catalog, req.origin,
+				                         RequestEnd::Cancelled(RequestEnd::By::CLIENT)),
+				             PackRespEndCancelled(FrameTarget {ns, req_id}));
 				return true;
 			}
 		}
@@ -773,7 +945,7 @@ void ServeReactor::ApplyCatalogChanges() {
 				pause_applied_.erase(change.catalog);
 			}
 			for (auto &req : reqs) {
-				AdmitAndQueueRequest(req.sess, req.req_id, req.op, std::move(req.body));
+				AdmitAndQueueRequest(req.sess, req.req_id, std::move(req.origin), std::move(req.body));
 			}
 			DeliverHeldControl(change.catalog);
 			continue;
@@ -853,19 +1025,19 @@ void ServeReactor::EvictForwarded(Upstream &up, const std::string &catalog, cons
 			continue;
 		}
 		const auto ns = fwd->first;
-		std::vector<uint32_t> inflight;
+		std::vector<std::pair<uint32_t, ForwardedReq>> inflight;
 		std::vector<uint32_t> links;
 		bool opening;
 		{
 			std::lock_guard<std::mutex> lk(up.track_mu);
 			opening = up.opening.erase(ns) != 0;
 			up.forwarded.erase(ns);
-			for (auto key = up.inflight.begin(); key != up.inflight.end();) {
-				if (key->ns == ns) {
-					inflight.push_back(key->req_id);
-					key = up.inflight.erase(key);
+			for (auto entry = up.inflight.begin(); entry != up.inflight.end();) {
+				if (entry->first.ns == ns) {
+					inflight.emplace_back(entry->first.req_id, std::move(entry->second));
+					entry = up.inflight.erase(entry);
 				} else {
-					++key;
+					++entry;
 				}
 			}
 			for (auto key = up.links.begin(); key != up.links.end();) {
@@ -880,8 +1052,10 @@ void ServeReactor::EvictForwarded(Upstream &up, const std::string &catalog, cons
 		if (opening) {
 			SendFrame(PackOpenErr(ns, "InvalidInputException", reason));
 		}
-		for (auto req_id : inflight) {
-			SendError(*this, FrameTarget {ns, req_id}, "InvalidInputException", reason);
+		for (auto &req : inflight) {
+			SendError(*this, FrameTarget {ns, req.first}, "InvalidInputException", reason);
+			EmitForwardedEvent(ns, req.first, req.second,
+			                   RequestEnd::Error("InvalidInputException", reason, false, RequestEnd::By::EVICT));
 		}
 		const ErrorData link_error(ExceptionType::INVALID_INPUT, reason);
 		for (auto link : links) {
@@ -902,7 +1076,7 @@ void ServeReactor::ApplyUpstreamGone(int id, const std::string &reason_in) {
 	StopUpstream(*up);
 	std::string reason = reason_in;
 	std::unordered_set<int64_t> opening;
-	std::unordered_set<InflightKey, InflightKeyHash> inflight;
+	std::unordered_map<InflightKey, ForwardedReq, InflightKeyHash> inflight;
 	std::unordered_set<InflightKey, InflightKeyHash> links;
 	{
 		std::lock_guard<std::mutex> lk(up->track_mu);
@@ -939,9 +1113,11 @@ void ServeReactor::ApplyUpstreamGone(int id, const std::string &reason_in) {
 		if (opening.count(ns) != 0) {
 			SendFrame(PackOpenErr(ns, "IOException", message));
 		}
-		for (auto &key : inflight) {
-			if (key.ns == ns) {
-				SendError(*this, FrameTarget {ns, key.req_id}, "IOException", message);
+		for (auto &entry : inflight) {
+			if (entry.first.ns == ns) {
+				SendError(*this, FrameTarget {ns, entry.first.req_id}, "IOException", message);
+				EmitForwardedEvent(ns, entry.first.req_id, entry.second,
+				                   RequestEnd::Error("IOException", message, false, RequestEnd::By::EVICT));
 			}
 		}
 		const ErrorData link_error(ExceptionType::IO, message);
@@ -1042,6 +1218,8 @@ void ServeReactor::UpstreamReaderLoop(Upstream &up) {
 			if (ns != 0) {
 				const auto req_id = static_cast<uint32_t>(GetInt(h, "id", 0));
 				bool refused = false;
+				bool ended = false;
+				ForwardedReq ended_req;
 				{
 					std::lock_guard<std::mutex> lk(up.track_mu);
 					if (up.forwarded.count(ns) == 0) {
@@ -1053,9 +1231,22 @@ void ServeReactor::UpstreamReaderLoop(Upstream &up) {
 						if (refused) {
 							up.forwarded.erase(ns);
 						}
-					} else if (type == FrameType::RESP_END || type == FrameType::ERR) {
-						up.inflight.erase(InflightKey {ns, req_id});
+					} else if (IsResponseFrame(type)) {
+						auto req = up.inflight.find(InflightKey {ns, req_id});
+						if (req != up.inflight.end()) {
+							req->second.bytes += static_cast<int64_t>(frame.size());
+							req->second.frames++;
+							if (type == FrameType::RESP_END || type == FrameType::ERR) {
+								ended = true;
+								ended_req = std::move(req->second);
+								ended_req.rows = GetInt(h, "rowcount", -1);
+								up.inflight.erase(req);
+							}
+						}
 					}
+				}
+				if (ended) {
+					EmitForwardedEvent(ns, req_id, ended_req, ForwardedEnd(type, h));
 				}
 				// Queued before the OPEN_ERR goes out, so a retried OPEN on `ns` can't be read before the drop.
 				if (refused) {
@@ -1139,10 +1330,12 @@ void ServeReactor::EvictSession(int64_t ns, const std::string &reason) {
 	}
 	// Ended now, not when each worker notices: a worker may be stuck in a long query or a host call.
 	for (auto &req : inflight) {
-		EndRequest(*req.first, PackErr(FrameTarget {ns, req.first->req_id}, "InvalidInputException", reason, false));
+		EndRequest(*req.first, PackErr(FrameTarget {ns, req.first->req_id}, "InvalidInputException", reason, false),
+		           RequestEnd::Error("InvalidInputException", reason, false, RequestEnd::By::EVICT));
 	}
 	for (auto &req : TakeHeldOf(ns)) {
-		SendError(*this, FrameTarget {ns, req.req_id}, "InvalidInputException", reason);
+		AnswerInlineError(ns, req.req_id, req.sess.catalog, req.origin, "InvalidInputException", reason,
+		                  RequestEnd::By::EVICT);
 	}
 	StopLinksOf(ns, reason);
 	CloseSessionAndCancelItsRequests(ns);
@@ -1474,7 +1667,10 @@ void ServeReactor::CloseSessionAndCancelItsRequests(int64_t ns) {
 	if (sessions_.erase(ns) == 0) {
 		return;
 	}
-	TakeHeldOf(ns);
+	for (auto &req : TakeHeldOf(ns)) {
+		EmitRequestEvent(
+		    InlineEvent(ns, req.req_id, req.sess.catalog, req.origin, RequestEnd::Cancelled(RequestEnd::By::CLIENT)));
+	}
 	UntrackSession(ns);
 	{
 		std::lock_guard<std::mutex> lk(map_mu_);
@@ -1485,6 +1681,7 @@ void ServeReactor::CloseSessionAndCancelItsRequests(int64_t ns) {
 			{
 				std::lock_guard<std::mutex> slk(entry.second->mu);
 				entry.second->cancel.store(true);
+				entry.second->cancelled_by = RequestEnd::By::CLIENT;
 			}
 			QueueParked(entry.second, RequestTask::Kind::CANCEL);
 		}
@@ -1534,10 +1731,10 @@ void ServeReactor::ExpireIdle() {
 			}
 		}
 		for (auto &slot : idle) {
-			EndRequest(*slot, PackErr(FrameTarget {slot->ns, slot->req_id}, "IOException",
-			                          "n6k_server: stream idle for more than " +
-			                              std::to_string(options_.idle_stream_timeout_ms) + " ms without credit",
-			                          false));
+			const std::string message = "n6k_server: stream idle for more than " +
+			                            std::to_string(options_.idle_stream_timeout_ms) + " ms without credit";
+			EndRequest(*slot, PackErr(FrameTarget {slot->ns, slot->req_id}, "IOException", message, false),
+			           RequestEnd::Error("IOException", message, false, RequestEnd::By::IDLE));
 			QueueParked(slot, RequestTask::Kind::CANCEL);
 		}
 	}
@@ -2058,6 +2255,99 @@ void ServeReactor::TextWorkerLoop() {
 	}
 }
 
+void ServeReactor::EmitRequestEvent(RequestEvent event) {
+	if (options_.on_request.empty()) {
+		return;
+	}
+	event.duration_ms = MsSince(event.origin.received, std::chrono::steady_clock::now());
+	{
+		std::lock_guard<std::mutex> lk(request_log_mu_);
+		if (request_log_stop_ || request_log_q_.size() >= MAX_QUEUED_REQUEST_EVENTS) {
+			request_events_dropped_.fetch_add(1);
+			return;
+		}
+		request_log_q_.push_back(std::move(event));
+	}
+	request_log_cv_.notify_one();
+}
+
+void ServeReactor::RequestLogLoop() {
+	unique_ptr<HostCallback> on_request;
+	try {
+		on_request = make_uniq<HostCallback>(db_, options_.on_request, 2);
+	} catch (const std::exception &e) {
+		DUCKDB_LOG_WARNING(context_, "%s", ErrorData(e).Message());
+	}
+	while (true) {
+		RequestEvent event;
+		{
+			std::unique_lock<std::mutex> lk(request_log_mu_);
+			request_log_cv_.wait(lk, [&] { return !request_log_q_.empty() || request_log_stop_; });
+			if (request_log_q_.empty()) {
+				return;
+			}
+			event = std::move(request_log_q_.front());
+			request_log_q_.pop_front();
+		}
+		if (!on_request) {
+			continue;
+		}
+		try {
+			on_request->Call({Value::UUID(session_id_), Value(RequestEventJson(event))});
+		} catch (const std::exception &e) {
+			DUCKDB_LOG_WARNING(context_, "%s", ErrorData(e).Message());
+		}
+	}
+}
+
+void ServeReactor::EmitSlotEvent(RequestSlot &slot) {
+	RequestEvent event;
+	event.ns = slot.ns;
+	event.req_id = slot.req_id;
+	event.catalog = slot.catalog;
+	event.origin = slot.origin;
+	event.rows = slot.rows;
+	if (slot.has_started) {
+		event.queue_ms = MsSince(slot.origin.received, slot.started);
+	}
+	{
+		std::lock_guard<std::mutex> lk(slot.mu);
+		if (slot.ended) {
+			event.end = slot.end;
+		} else {
+			event.end.outcome = RequestEnd::Outcome::ABORTED;
+			event.end.by = RequestEnd::By::SHUTDOWN;
+		}
+		event.bytes = slot.bytes;
+		event.frames = slot.frames;
+		event.parked_ms = slot.parked_ms;
+	}
+	EmitRequestEvent(std::move(event));
+}
+
+void ServeReactor::EmitForwardedEvent(int64_t ns, uint32_t req_id, const ForwardedReq &req, RequestEnd end) {
+	RequestEvent event = InlineEvent(ns, req_id, req.catalog, req.origin, std::move(end));
+	event.forwarded = true;
+	event.rows = req.rows;
+	event.bytes = req.bytes;
+	event.frames = req.frames;
+	EmitRequestEvent(std::move(event));
+}
+
+void ServeReactor::AnswerInline(RequestEvent event, std::string terminal) {
+	event.bytes += static_cast<int64_t>(terminal.size());
+	event.frames++;
+	SendFrame(std::move(terminal));
+	EmitRequestEvent(std::move(event));
+}
+
+void ServeReactor::AnswerInlineError(int64_t ns, uint32_t req_id, const std::string &catalog,
+                                     const RequestOrigin &origin, const std::string &type, const std::string &message,
+                                     RequestEnd::By by) {
+	AnswerInline(InlineEvent(ns, req_id, catalog, origin, RequestEnd::Error(type, message, false, by)),
+	             PackErr(FrameTarget {ns, req_id}, type, message, false));
+}
+
 void ServeReactor::StartResolve(const std::string &catalog) {
 	{
 		std::lock_guard<std::mutex> lk(resolve_q_mu_);
@@ -2108,6 +2398,14 @@ void ServeReactor::StopCallbackThreads() {
 		text_worker_.join();
 	}
 	{
+		std::lock_guard<std::mutex> lk(request_log_mu_);
+		request_log_stop_ = true;
+	}
+	request_log_cv_.notify_all();
+	if (request_logger_.joinable()) {
+		request_logger_.join();
+	}
+	{
 		std::lock_guard<std::mutex> lk(resolve_q_mu_);
 		resolve_stop_ = true;
 	}
@@ -2136,6 +2434,9 @@ int64_t ServeReactor::Run() {
 	ServeReactorRegistration registration(db_, *this);
 	if (!options_.on_text.empty()) {
 		text_worker_ = std::thread(&ServeReactor::TextWorkerLoop, this);
+	}
+	if (!options_.on_request.empty()) {
+		request_logger_ = std::thread(&ServeReactor::RequestLogLoop, this);
 	}
 	StartPinging();
 
@@ -2201,8 +2502,11 @@ int64_t ServeReactor::Run() {
 				if (fwd != forwarded_.end()) {
 					auto &up = *fwd->second.up;
 					if (type == FrameType::REQ) {
+						ForwardedReq req;
+						req.origin = OriginOf(h, static_cast<uint8_t>(GetInt(h, "op", 0xff)));
+						req.catalog = fwd->second.catalog;
 						std::lock_guard<std::mutex> lk(up.track_mu);
-						up.inflight.insert(InflightKey {ns, req_id});
+						up.inflight.emplace(InflightKey {ns, req_id}, std::move(req));
 					} else if (type == FrameType::LINK_OPEN) {
 						std::lock_guard<std::mutex> lk(up.track_mu);
 						up.links.insert(InflightKey {ns, static_cast<uint32_t>(GetInt(h, "link", 0))});
@@ -2214,8 +2518,14 @@ int64_t ServeReactor::Run() {
 							std::lock_guard<std::mutex> lk(up.track_mu);
 							up.opening.erase(ns);
 							up.forwarded.erase(ns);
-							for (auto key = up.inflight.begin(); key != up.inflight.end();) {
-								key = key->ns == ns ? up.inflight.erase(key) : std::next(key);
+							for (auto entry = up.inflight.begin(); entry != up.inflight.end();) {
+								if (entry->first.ns != ns) {
+									++entry;
+									continue;
+								}
+								EmitForwardedEvent(ns, entry->first.req_id, entry->second,
+								                   RequestEnd::Cancelled(RequestEnd::By::CLIENT));
+								entry = up.inflight.erase(entry);
 							}
 							for (auto key = up.links.begin(); key != up.links.end();) {
 								key = key->ns == ns ? up.links.erase(key) : std::next(key);
@@ -2234,17 +2544,22 @@ int64_t ServeReactor::Run() {
 			switch (type) {
 			case FrameType::REQ: {
 				const auto op = static_cast<uint8_t>(GetInt(h, "op", 0xff));
+				auto origin = OriginOf(h, op);
 				if (op == OP_CATALOG_LIST) {
-					SendFrame(PackCatalogsChunk(req_id, ListedCatalogs()));
-					SendFrame(PackRespEnd({0, req_id}));
+					auto chunk = PackCatalogsChunk(req_id, ListedCatalogs());
+					auto event = InlineEvent(ns, req_id, "", origin, RequestEnd::Ok(RequestEnd::By::INLINE));
+					event.bytes = static_cast<int64_t>(chunk.size());
+					event.frames = 1;
+					SendFrame(std::move(chunk));
+					AnswerInline(std::move(event), PackRespEnd({0, req_id}));
 					break;
 				}
 				const std::string *catalog = LookupSessionCatalog(ns);
 				if (catalog == nullptr) {
 					// Never guess: answering a SCAN from an arbitrary catalog returns wrong data with
 					// no error.
-					SendError(*this, FrameTarget {ns, req_id}, "InvalidInputException",
-					          "unknown session ns=" + std::to_string(ns) + "; send FT_OPEN first");
+					AnswerInlineError(ns, req_id, "", origin, "InvalidInputException",
+					                  "unknown session ns=" + std::to_string(ns) + "; send FT_OPEN first");
 					break;
 				}
 				// Reconstruct the JSON args body; ops that carry Arrow append it raw after a newline.
@@ -2252,8 +2567,8 @@ int64_t ServeReactor::Run() {
 				try {
 					body = HeaderPayloadJsonExcludingRouting(h);
 				} catch (const std::invalid_argument &e) {
-					SendError(*this, FrameTarget {ns, req_id}, "InvalidInputException",
-					          std::string("request header: ") + e.what());
+					AnswerInlineError(ns, req_id, *catalog, origin, "InvalidInputException",
+					                  std::string("request header: ") + e.what());
 					break;
 				}
 				if (op == OP_INSERT || op == OP_RPC_TABLE) {
@@ -2263,16 +2578,17 @@ int64_t ServeReactor::Run() {
 				auto held = held_.find(*catalog);
 				if (held != held_.end()) {
 					if (held_count_ >= static_cast<size_t>(MAX_CONCURRENT_REQS)) {
-						SendError(*this, FrameTarget {ns, req_id}, "InvalidInputException",
-						          "too many requests held for paused catalog \"" + *catalog + "\" (limit " +
-						              std::to_string(MAX_CONCURRENT_REQS) + ")");
+						AnswerInlineError(ns, req_id, *catalog, origin, "InvalidInputException",
+						                  "too many requests held for paused catalog \"" + *catalog + "\" (limit " +
+						                      std::to_string(MAX_CONCURRENT_REQS) + ")");
 						break;
 					}
-					held->second.push_back(HeldReq {SessionRef {ns, *catalog}, req_id, op, std::move(body)});
+					held->second.push_back(
+					    HeldReq {SessionRef {ns, *catalog}, req_id, std::move(origin), std::move(body)});
 					held_count_++;
 					break;
 				}
-				AdmitAndQueueRequest(SessionRef {ns, *catalog}, req_id, op, std::move(body));
+				AdmitAndQueueRequest(SessionRef {ns, *catalog}, req_id, std::move(origin), std::move(body));
 				break;
 			}
 			case FrameType::CREDIT: {
@@ -2299,6 +2615,7 @@ int64_t ServeReactor::Run() {
 						std::lock_guard<std::mutex> lk(slot->mu);
 						slot->cancel.store(true);
 						slot->client_cancelled = true;
+						slot->cancelled_by = RequestEnd::By::CLIENT;
 						if (slot->context) {
 							slot->context->Interrupt();
 						}
@@ -2358,6 +2675,11 @@ int64_t ServeReactor::Run() {
 	}
 	StopWorkers();
 	StopCallbackThreads();
+	const auto dropped = request_events_dropped_.exchange(0);
+	if (dropped > 0) {
+		DUCKDB_LOG_WARNING(context_, "n6k_server: dropped %lld on_request events (more than %llu waiting)",
+		                   static_cast<long long>(dropped), static_cast<unsigned long long>(MAX_QUEUED_REQUEST_EVENTS));
+	}
 	// Before the writer stops: an upstream's reader forwards onto it.
 	for (auto &entry : upstreams_) {
 		StopUpstream(*entry.second);
@@ -2367,29 +2689,33 @@ int64_t ServeReactor::Run() {
 	return reqs_handled_.load();
 }
 
-void ServeReactor::AdmitAndQueueRequest(const SessionRef &sess, uint32_t req_id, uint8_t op, std::string body) {
+void ServeReactor::AdmitAndQueueRequest(const SessionRef &sess, uint32_t req_id, RequestOrigin origin,
+                                        std::string body) {
 	auto slot = std::make_shared<RequestSlot>();
 	slot->ns = sess.ns;
 	slot->req_id = req_id;
 	slot->catalog = sess.catalog;
+	const auto op = origin.op;
+	slot->origin = std::move(origin);
 	const InflightKey key {sess.ns, req_id};
+	std::string refused;
 	{
 		std::lock_guard<std::mutex> lk(map_mu_);
 		if (inflight_.find(key) != inflight_.end()) {
-			SendError(*this, FrameTarget {sess.ns, req_id}, "InvalidInputException",
-			          "req_id " + std::to_string(req_id) + " in use");
-			return;
+			refused = "req_id " + std::to_string(req_id) + " in use";
+		} else if (inflight_.size() >= static_cast<size_t>(MAX_CONCURRENT_REQS)) {
+			// Enforce the window advertised in every OPEN_ACK. Each accepted REQ holds a queue entry, then a
+			// Connection while it runs or parks, so an unbounded window is a client-driven memory bomb; refusing is
+			// what the advertised limit means.
+			refused = "too many concurrent requests on this connection (limit " + std::to_string(MAX_CONCURRENT_REQS) +
+			          ", as advertised in OPEN_ACK)";
+		} else {
+			inflight_.emplace(key, slot);
 		}
-		// Enforce the window advertised in every OPEN_ACK. Each accepted REQ holds a queue entry,
-		// then a Connection while it runs or parks, so an unbounded window is a client-driven memory bomb; refusing is
-		// what the advertised limit means.
-		if (inflight_.size() >= static_cast<size_t>(MAX_CONCURRENT_REQS)) {
-			SendError(*this, FrameTarget {sess.ns, req_id}, "InvalidInputException",
-			          "too many concurrent requests on this connection (limit " + std::to_string(MAX_CONCURRENT_REQS) +
-			              ", as advertised in OPEN_ACK)");
-			return;
-		}
-		inflight_.emplace(key, slot);
+	}
+	if (!refused.empty()) {
+		AnswerInlineError(sess.ns, req_id, sess.catalog, slot->origin, "InvalidInputException", refused);
+		return;
 	}
 	reqs_handled_.fetch_add(1);
 	{
@@ -2417,6 +2743,9 @@ void ServeReactor::QueueParked(const std::shared_ptr<RequestSlot> &slot, Request
 	{
 		std::lock_guard<std::mutex> lk(slot->mu);
 		stream = std::move(slot->parked);
+		if (stream) {
+			slot->parked_ms += MsSince(slot->parked_at, std::chrono::steady_clock::now());
+		}
 	}
 	if (stream) {
 		QueueTask(
@@ -2459,9 +2788,11 @@ void ServeReactor::RunRequest(RequestTask &task) {
 			}
 			// Cancelled while queued: never run.
 			if (slot.cancel.load()) {
-				EndRequest(slot, PackRespEndCancelled(FrameTarget {slot.ns, slot.req_id}));
+				EndRequest(slot, PackRespEndCancelled(FrameTarget {slot.ns, slot.req_id}), RequestEnd::Cancelled());
 				break;
 			}
+			slot.started = std::chrono::steady_clock::now();
+			slot.has_started = true;
 			std::unique_ptr<Connection> conn(new Connection(db_));
 			MarkServed(*conn->context);
 			{
@@ -2488,15 +2819,23 @@ void ServeReactor::RunRequest(RequestTask &task) {
 	} catch (const std::exception &e) {
 		ErrorData err(e);
 		bool client_cancelled;
+		RequestEnd::By by;
 		{
 			std::lock_guard<std::mutex> lk(slot.mu);
 			client_cancelled = slot.client_cancelled;
+			by = slot.cancelled_by;
+		}
+		if (by == RequestEnd::By::SELF && stopping_.load()) {
+			by = RequestEnd::By::SHUTDOWN;
 		}
 		if (client_cancelled && err.Type() == ExceptionType::INTERRUPT) {
-			EndRequest(slot, PackRespEndCancelled(FrameTarget {task.sess.ns, task.req_id}));
+			EndRequest(slot, PackRespEndCancelled(FrameTarget {task.sess.ns, task.req_id}),
+			           RequestEnd::Cancelled(RequestEnd::By::CLIENT));
 		} else {
-			EndRequest(slot, PackErr(FrameTarget {task.sess.ns, task.req_id}, n6k::WireExceptionName(err.Type()),
-			                         err.RawMessage(), n6k::IsRetriableExceptionType(err.Type())));
+			const auto type = n6k::WireExceptionName(err.Type());
+			const auto retriable = n6k::IsRetriableExceptionType(err.Type());
+			EndRequest(slot, PackErr(FrameTarget {task.sess.ns, task.req_id}, type, err.RawMessage(), retriable),
+			           RequestEnd::Error(type, err.RawMessage(), retriable, by));
 		}
 	}
 	// Before the request retires: an RPC stream's close runs the host generator's `finally`.
@@ -2506,6 +2845,7 @@ void ServeReactor::RunRequest(RequestTask &task) {
 		std::lock_guard<std::mutex> lk(map_mu_);
 		inflight_.erase(InflightKey {task.sess.ns, task.req_id});
 	}
+	EmitSlotEvent(slot);
 	{
 		std::lock_guard<std::mutex> lk(workers_mu_);
 		active_workers_--;

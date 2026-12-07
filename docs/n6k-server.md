@@ -137,6 +137,7 @@ a served connection of its own, from its own threads, with the session id first:
 |---|---|---|
 | `authenticate` | `(session UUID, token VARCHAR, capabilities VARCHAR[], request VARCHAR) -> VARCHAR` | every token is acked; the catalogs are the serve's own |
 | `on_text` | `(session UUID, text VARCHAR) -> VARCHAR` reply or NULL | a JSON-RPC request gets -32601 |
+| `on_request` | `(session UUID, event VARCHAR) -> ` ignored | no request log |
 | `resolve` | `(session UUID, catalog VARCHAR) -> VARCHAR` error or NULL | an `OPEN` of an unknown catalog fails at once |
 
 `authenticate` returns JSON, every key optional:
@@ -163,6 +164,31 @@ gets `FT_HELLO_PENDING {hello_pending_message}` after `hello_pending_first_ms`
 quickly and send later replies with `n6k_serve_send_text`. At most `MAX_QUEUED_TEXT`
 messages wait for it; past that a request is answered `-32000` (server busy) and a notification is
 dropped.
+
+`on_request` gets one JSON event per `REQ` once it has ended: run by a worker, answered by the
+reader without running (`CATALOG_LIST`, an unknown session, a refused or held request), or
+forwarded upstream. One thread per session calls it, in end order. At most
+`MAX_QUEUED_REQUEST_EVENTS` events wait for it; past that an event is dropped, and the count is
+logged when the serve ends.
+
+```json
+{"ns": 1, "req_id": 7, "op": "QUERY", "catalog": "db", "sql": "SELECT 1", "target": null,
+ "start_ts": 1765100000000, "duration_ms": 12, "queue_ms": 0, "parked_ms": 0,
+ "rows": 1, "bytes": 412, "frames": 3, "outcome": "ok", "ended_by": "self",
+ "forwarded": false, "error_type": null, "error_msg": null, "retriable": false}
+```
+
+- `sql` is the request's sql; otherwise `target` is the object it names (`schema.table`,
+  `schema.function`, ...). Either is cut to `MAX_REQUEST_SUBJECT_BYTES`.
+- `start_ts` is Unix ms when the reader received the `REQ`. `duration_ms` runs from then to the
+  end, `queue_ms` to when a worker started it (null if none did), and `parked_ms` is the time spent
+  waiting for credit.
+- `rows` is null for ops that return no rows and for host-generator RPC streams. For a forwarded
+  request it is the upstream's rowcount, if it sent one.
+- `outcome` is `ok`, `error`, `cancelled` or `aborted` (dropped at shutdown, with no terminal frame).
+- `ended_by` is `self`, `client` (`CANCEL`, or the session closed), `host`
+  (`n6k_serve_cancel_inflight`), `idle` (`idle_stream_timeout_ms`), `evict` (the catalog or
+  upstream went away), `shutdown` or `inline` (answered by the reader).
 
 With `resolve`, an `OPEN` for a catalog that is not served, pending or failed parks: it gets
 `FT_OPEN_PENDING` every `open_pending_interval_ms`. `resolve` is called once per name, however

@@ -57,6 +57,7 @@ void AddServeOptionParameters(TableFunction &fn) {
 	fn.GetSignature().WithTypedKwargs("options", [](TypedKwargs &options) {
 		options.Add("authenticate", LogicalType::VARCHAR);
 		options.Add("on_text", LogicalType::VARCHAR);
+		options.Add("on_request", LogicalType::VARCHAR);
 		options.Add("resolve", LogicalType::VARCHAR);
 		options.Add("hello_pending_message", LogicalType::VARCHAR);
 		options.Add("hello_pending_first_ms", LogicalType::BIGINT);
@@ -73,6 +74,7 @@ ServeOptions BindServeOptions(const TableFunctionBindInput &input, const char *f
 	ServeOptions options;
 	options.authenticate = BindUdfName(input, "authenticate", fn_name);
 	options.on_text = BindUdfName(input, "on_text", fn_name);
+	options.on_request = BindUdfName(input, "on_request", fn_name);
 	options.resolve = BindUdfName(input, "resolve", fn_name);
 	if (auto message = FindNamed(input, "hello_pending_message")) {
 		options.hello_pending_message = message->GetValue<string>();

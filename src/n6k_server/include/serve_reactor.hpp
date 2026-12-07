@@ -47,17 +47,64 @@ struct SessionRef {
 	std::string catalog;
 };
 
+// What on_request reports about a request besides how it ended, taken when the reader first sees its REQ.
+struct RequestOrigin {
+	uint8_t op = 0;
+	// The sql, else the object the op names; capped at MAX_REQUEST_SUBJECT_BYTES.
+	std::string subject;
+	bool subject_is_sql = false;
+	std::chrono::steady_clock::time_point received;
+	int64_t received_unix_ms = 0;
+};
+
+struct RequestEnd {
+	enum class Outcome { OK, FAILED, CANCELLED, ABORTED };
+	// SELF: the request's own handler or stream ended it. A CANCELLED end passed as SELF takes the slot's
+	// `cancelled_by` in EndRequest.
+	enum class By { SELF, CLIENT, HOST, IDLE, EVICT, SHUTDOWN, INLINE };
+
+	Outcome outcome = Outcome::OK;
+	By by = By::SELF;
+	std::string error_type;
+	std::string error_msg;
+	bool retriable = false;
+
+	static RequestEnd Ok(By by = By::SELF) {
+		RequestEnd end;
+		end.by = by;
+		return end;
+	}
+	static RequestEnd Cancelled(By by = By::SELF) {
+		RequestEnd end;
+		end.outcome = Outcome::CANCELLED;
+		end.by = by;
+		return end;
+	}
+	static RequestEnd Error(std::string type, std::string msg, bool retriable, By by) {
+		RequestEnd end;
+		end.outcome = Outcome::FAILED;
+		end.by = by;
+		end.error_type = std::move(type);
+		end.error_msg = std::move(msg);
+		end.retriable = retriable;
+		return end;
+	}
+};
+
 // Per-request state, shared by the reader and whichever worker carries the request.
 struct RequestSlot {
 	// Set before the slot is published; never change.
 	int64_t ns = 0;
 	uint32_t req_id = 0;
+	RequestOrigin origin;
 	std::atomic<bool> cancel {false};
 	std::mutex mu;
 	// Its terminal frame went out: nothing more is sent for it. Guarded by `mu`.
 	bool ended = false;
 	// A CANCEL frame arrived, so an interrupted statement ends as cancelled, not as an error. Guarded by `mu`.
 	bool client_cancelled = false;
+	// Who set `cancel` from outside the request; SELF while nobody has. Guarded by `mu`.
+	RequestEnd::By cancelled_by = RequestEnd::By::SELF;
 	int credits = DEFAULT_BATCH_CREDITS;
 	// The response while it waits for credit, on no thread; whoever calls QueueParked takes it and queues
 	// it. Guarded by `mu`, as is when it parked.
@@ -70,6 +117,25 @@ struct RequestSlot {
 	shared_ptr<ClientContext> context;
 	// Immutable, as `ns` and `req_id`.
 	std::string catalog;
+	// Set by the first EndRequest. Guarded by `mu`, as are the counts of what was sent and the time spent parked.
+	RequestEnd end;
+	int64_t bytes = 0;
+	int64_t frames = 0;
+	int64_t parked_ms = 0;
+	// Only the worker carrying the request touches these. -1 rows: the op reports none.
+	std::chrono::steady_clock::time_point started;
+	bool has_started = false;
+	int64_t rows = -1;
+};
+
+// A request forwarded upstream and not yet ended. Guarded by its Upstream's `track_mu`.
+struct ForwardedReq {
+	RequestOrigin origin;
+	std::string catalog;
+	int64_t bytes = 0;
+	int64_t frames = 0;
+	// From the upstream's RESP_END rowcount; -1 without one.
+	int64_t rows = -1;
 };
 
 // A paused catalog's drain state. Until `holding`, the reader may still admit REQs for it, so `running`
@@ -78,6 +144,22 @@ struct RequestSlot {
 struct InflightState {
 	bool holding;
 	int64_t running;
+};
+
+// One on_request call. -1 rows or queue_ms: not applicable.
+struct RequestEvent {
+	int64_t ns = 0;
+	uint32_t req_id = 0;
+	std::string catalog;
+	RequestOrigin origin;
+	RequestEnd end;
+	bool forwarded = false;
+	int64_t rows = -1;
+	int64_t queue_ms = -1;
+	int64_t parked_ms = 0;
+	int64_t bytes = 0;
+	int64_t frames = 0;
+	int64_t duration_ms = 0;
 };
 
 // Requests are keyed by (ns, req_id), not req_id alone: each session owns its own req-id space, so two
@@ -155,7 +237,7 @@ struct Upstream {
 	// requests sent but not yet ended.
 	std::mutex track_mu;
 	std::unordered_set<int64_t> opening;
-	std::unordered_set<InflightKey, InflightKeyHash> inflight;
+	std::unordered_map<InflightKey, ForwardedReq, InflightKeyHash> inflight;
 	// Links opened through it and not yet closed; req_id is the link id.
 	std::unordered_set<InflightKey, InflightKeyHash> links;
 	// The reader's copy of the reactor's `forwarded_` for this upstream: a frame on any other ns is dropped.
@@ -280,9 +362,10 @@ public:
 	void SendJsonRpc(std::string message);
 
 	// Every frame of an admitted request goes through these, so it gets at most one terminal frame and
-	// nothing after it. EndRequest also sets `cancel`. Never called with `slot.mu` held.
+	// nothing after it. EndRequest also sets `cancel`, and records `end` for on_request. Never called with `slot.mu`
+	// held.
 	void SendForRequest(RequestSlot &slot, std::string frame);
-	void EndRequest(RequestSlot &slot, std::string terminal);
+	void EndRequest(RequestSlot &slot, std::string terminal, RequestEnd end = RequestEnd::Ok());
 
 	enum class CreditResult { TAKEN, EMPTY, STOPPED };
 	// Consume one credit without waiting. EMPTY: return PARKED. STOPPED: cancelled or shutting down, so end
@@ -331,6 +414,18 @@ private:
 	void Reject(const std::string &reason, int code);
 	void SetLazyCatalogs(const std::vector<std::pair<std::string, int64_t>> &names);
 	void TextWorkerLoop();
+
+	// Any thread. Dropped, and counted, past MAX_QUEUED_REQUEST_EVENTS; a no-op without on_request.
+	void EmitRequestEvent(RequestEvent event);
+	void RequestLogLoop();
+	// Worker thread, as the request retires.
+	void EmitSlotEvent(RequestSlot &slot);
+	void EmitForwardedEvent(int64_t ns, uint32_t req_id, const ForwardedReq &req, RequestEnd end);
+	// Reader thread only. Sends `terminal` as the last frame of a request that never got a slot.
+	void AnswerInline(RequestEvent event, std::string terminal);
+	void AnswerInlineError(int64_t ns, uint32_t req_id, const std::string &catalog, const RequestOrigin &origin,
+	                       const std::string &type, const std::string &message,
+	                       RequestEnd::By by = RequestEnd::By::INLINE);
 	// Reader thread only. Queues `catalog` for the resolver thread, which calls resolve, then Resolved.
 	void StartResolve(const std::string &catalog);
 	void ResolverLoop();
@@ -395,7 +490,7 @@ private:
 		// RESUME and CANCEL: the response taken off the slot.
 		std::unique_ptr<ParkedStream> stream;
 	};
-	void AdmitAndQueueRequest(const SessionRef &sess, uint32_t req_id, uint8_t op, std::string body);
+	void AdmitAndQueueRequest(const SessionRef &sess, uint32_t req_id, RequestOrigin origin, std::string body);
 	void QueueTask(RequestTask task);
 	void QueueParked(const std::shared_ptr<RequestSlot> &slot, RequestTask::Kind kind);
 	void WorkerLoop();
@@ -433,6 +528,13 @@ private:
 	std::deque<std::string> text_q_;
 	bool text_stop_ = false;
 	std::thread text_worker_;
+
+	std::mutex request_log_mu_;
+	std::condition_variable request_log_cv_;
+	std::deque<RequestEvent> request_log_q_;
+	bool request_log_stop_ = false;
+	std::thread request_logger_;
+	std::atomic<int64_t> request_events_dropped_ {0};
 
 	std::mutex resolve_q_mu_;
 	std::condition_variable resolve_q_cv_;
@@ -533,7 +635,7 @@ private:
 	struct HeldReq {
 		SessionRef sess;
 		uint32_t req_id;
-		uint8_t op;
+		RequestOrigin origin;
 		std::string body;
 	};
 	// REQs for paused catalogs, in arrival order. Reader thread only.

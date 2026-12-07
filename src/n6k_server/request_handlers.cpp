@@ -496,6 +496,7 @@ public:
 			chunk_ = FetchFromStream();
 		}
 		enc_ = make_uniq<ArrowIpcStreamEncoder>(*conn->context, stream_->GetTypes(), stream_->GetNames());
+		slot.rows = 0;
 		reactor.SendForRequest(slot, PackRespSchema(target_, enc_->SchemaMessage()));
 	}
 
@@ -534,7 +535,7 @@ public:
 	}
 
 	void Cancel(ServeReactor &reactor, RequestSlot &slot) override {
-		reactor.EndRequest(slot, PackRespEndCancelled(target_));
+		reactor.EndRequest(slot, PackRespEndCancelled(target_), RequestEnd::Cancelled());
 	}
 
 	// Declared before `enc_`, which holds a reference to its context.
@@ -562,6 +563,7 @@ private:
 		auto &chunk = *chunk_;
 		if (batch_rows_ == 0 || chunk.size() <= batch_rows_) {
 			reactor.SendForRequest(slot, PackRespChunkArrow(target_, enc_->EncodeChunk(chunk)));
+			slot.rows += static_cast<int64_t>(chunk.size());
 			chunk_.reset();
 			return;
 		}
@@ -584,6 +586,7 @@ private:
 		slice_.Reset();
 		chunk.Copy(slice_, sel_, end, offset_);
 		reactor.SendForRequest(slot, PackRespChunkArrow(target_, enc_->EncodeChunk(slice_)));
+		slot.rows += static_cast<int64_t>(slice_.size());
 		offset_ = end;
 		if (offset_ >= chunk.size()) {
 			chunk_.reset();
@@ -667,6 +670,7 @@ static void HandleExec(ServeReactor &reactor, Connection &conn, const char *body
 			rowcount = value.GetValue<int64_t>();
 		}
 	}
+	slot.rows = rowcount;
 	reactor.EndRequest(slot, PackRespEndRowcount(target, rowcount));
 }
 
@@ -849,6 +853,7 @@ static void HandleInsert(ServeReactor &reactor, Connection &conn, const std::str
 	auto rel = conn.TableFunction(N6K_INSERT_SCAN_FN, {Value::POINTER(reinterpret_cast<uintptr_t>(&bytes))});
 	rel->Insert(Identifier(catalog), Identifier(schema), Identifier(table));
 
+	slot.rows = rowcount;
 	reactor.EndRequest(slot, PackRespEndRowcount(target, rowcount));
 }
 
@@ -1115,7 +1120,7 @@ public:
 	// No trailing end-of-stream bytes on a cancelled stream.
 	void Cancel(ServeReactor &reactor, RequestSlot &slot) override {
 		closer_.CloseAndTakeTrailingBytes();
-		reactor.EndRequest(slot, PackRespEndCancelled(target_));
+		reactor.EndRequest(slot, PackRespEndCancelled(target_), RequestEnd::Cancelled());
 	}
 
 private:
