@@ -10,6 +10,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <deque>
@@ -170,8 +171,7 @@ struct N6kLinkSlot {
 	std::thread::id delivering_thread;
 	int send_credits = DEFAULT_BATCH_CREDITS;
 	int recv_window = DEFAULT_BATCH_CREDITS;
-	bool send_armed = false;
-	CrossingWaker send_waker;
+	vector<CrossingWaker> send_wakers;
 
 	// Used by the one thread at a time that sends, and the one that delivers.
 	unique_ptr<Connection> send_codec;
@@ -237,7 +237,7 @@ bool N6kLinkState::Ended() {
 bool N6kLinkState::SendParked() {
 	std::lock_guard<std::mutex> guard(lock);
 	for (auto &entry : slots) {
-		if (entry.second->send_armed) {
+		if (!entry.second->send_wakers.empty()) {
 			return true;
 		}
 	}
@@ -422,8 +422,7 @@ void N6kLinkState::DeliverData(idx_t id, const msgpack::object &header, const ch
 
 void N6kLinkState::DeliverEnd(idx_t id, const msgpack::object &header) {
 	std::shared_ptr<N6kLinkSlot> slot;
-	CrossingWaker to_wake;
-	bool wake = false;
+	vector<CrossingWaker> to_wake;
 	{
 		std::lock_guard<std::mutex> guard(lock);
 		slot = SlotOf(id);
@@ -432,14 +431,10 @@ void N6kLinkState::DeliverEnd(idx_t id, const msgpack::object &header) {
 		}
 		slot->peer_ended = true;
 		slot->peer_error = ErrorOf(header);
-		if (slot->send_armed) {
-			slot->send_armed = false;
-			wake = true;
-			to_wake = slot->send_waker;
-		}
+		std::swap(to_wake, slot->send_wakers);
 	}
-	if (wake) {
-		to_wake.Wake();
+	for (auto &waker : to_wake) {
+		waker.Wake();
 	}
 	Pump(slot);
 }
@@ -449,8 +444,7 @@ void N6kLinkState::DeliverCredit(idx_t id, const msgpack::object &header) {
 	if (n <= 0 || n > DEFAULT_BATCH_CREDITS) {
 		throw IOException("n6k: stream %llu of link %llu granted %lld credits", id, link, n);
 	}
-	CrossingWaker to_wake;
-	bool wake = false;
+	vector<CrossingWaker> to_wake;
 	{
 		std::lock_guard<std::mutex> guard(lock);
 		auto slot = SlotOf(id);
@@ -458,14 +452,10 @@ void N6kLinkState::DeliverCredit(idx_t id, const msgpack::object &header) {
 		if (slot->send_credits > DEFAULT_BATCH_CREDITS) {
 			throw IOException("n6k: stream %llu of link %llu granted credit it never used", id, link);
 		}
-		if (slot->send_armed) {
-			slot->send_armed = false;
-			wake = true;
-			to_wake = slot->send_waker;
-		}
+		std::swap(to_wake, slot->send_wakers);
 	}
-	if (wake) {
-		to_wake.Wake();
+	for (auto &waker : to_wake) {
+		waker.Wake();
 	}
 }
 
@@ -482,10 +472,10 @@ void N6kLinkState::Fail(const ErrorData &error) {
 		for (auto &entry : slots) {
 			auto &slot = *entry.second;
 			open.push_back(entry.second);
-			if (slot.send_armed) {
-				slot.send_armed = false;
-				to_wake.push_back(slot.send_waker);
+			for (auto &waker : slot.send_wakers) {
+				to_wake.push_back(waker);
 			}
+			slot.send_wakers.clear();
 		}
 	}
 	for (auto &waker : to_wake) {
@@ -507,8 +497,9 @@ CrossingIo N6kLinkState::StreamSend(N6kLinkSlot &slot, CrossingFrame &frame, con
 			}
 		} else if (slot.id != CONTROL_STREAM) {
 			if (slot.send_credits == 0) {
-				slot.send_armed = true;
-				slot.send_waker = waker;
+				if (std::find(slot.send_wakers.begin(), slot.send_wakers.end(), waker) == slot.send_wakers.end()) {
+					slot.send_wakers.push_back(waker);
+				}
 				return CrossingIo::WAIT;
 			}
 			slot.send_credits--;
