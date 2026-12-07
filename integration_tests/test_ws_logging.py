@@ -217,7 +217,7 @@ def test_on_request_logs_each_client_statement(logged: LoggedServe) -> None:
     links = _of(events, "link")
     assert all(e["catalog"] == "db" and e["forwarded"] is False and e["bytes"] > 0 for e in links), links
     assert sum(1 for e in links if e["outcome"] == "commit") >= 5, links
-    assert any(e["outcome"] == "rollback" and e["ended_by"] == "client" for e in links), links
+    assert any(e["outcome"] == "cancelled" and e["ended_by"] == "client" for e in links), links
 
 
 def test_on_request_groups_a_transaction_in_one_link(logged: LoggedServe) -> None:

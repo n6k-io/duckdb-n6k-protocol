@@ -205,8 +205,9 @@ it; past that an event is dropped, and the count is logged when the serve ends.
   `queue_ms` runs to when a worker started it (null if none did), and `parked_ms` is its time
   waiting for credit.
 - `outcome`: `ok`, `error`, `cancelled` or `aborted` (dropped at shutdown, with no terminal
-  frame); a link that ran its transaction to the end has `commit` or `rollback` instead of `ok`,
-  and one the client closed (as it does after a failed statement) has `rollback`. A
+  frame); a link that ran its transaction to the end has `commit` or `rollback` instead of `ok`.
+  A client that cancels its transaction, as it does after a failed statement, ends the link
+  `cancelled`, `ended_by` `client`; one that closes the link or its session ends it `rollback`. A
   forwarded link reports `ok`, as its upstream does not say which.
 - `ended_by`: `self`, `client` (`CANCEL`, a closed link or session), `host`
   (`n6k_serve_cancel_inflight`), `idle` (`idle_stream_timeout_ms`, `idle_txn_timeout_ms`), `evict`

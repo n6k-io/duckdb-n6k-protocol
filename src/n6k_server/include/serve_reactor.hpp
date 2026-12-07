@@ -229,7 +229,8 @@ struct ServedLink {
 	bool cancelled = false;
 	std::string cancel_reason;
 	RequestEnd::By cancelled_by = RequestEnd::By::SELF;
-	// The client closed the link or its session rather than cancelling: its transaction rolls back.
+	// No statement was running when the client cancelled, closed the link or closed its session: its transaction rolls
+	// back rather than a statement being cancelled.
 	bool cancel_is_rollback = false;
 	// Guarded by the reactor's map_mu_.
 	std::unordered_set<std::string> plan_catalogs;
