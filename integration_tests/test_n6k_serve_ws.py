@@ -23,6 +23,7 @@ from duckdb.sqltypes import UUID, VARCHAR
 
 from n6k_protocol.engine import pack_frame, unpack_frame
 from n6k_protocol.protocol import (
+    FT_CANCEL,
     FT_PUSH,
     FT_ERR,
     FT_HELLO,
@@ -34,6 +35,8 @@ from n6k_protocol.protocol import (
     FT_RESP_END,
     FT_RESP_SCHEMA,
     N6K_PROTOCOL_VERSION,
+    OP_CATALOG_LIST,
+    OP_EXEC,
     OP_QUERY,
 )
 
@@ -230,6 +233,141 @@ def test_on_text_echo() -> None:
 
     asyncio.run(asyncio.wait_for(client(), TIMEOUT))
     served.finish()
+
+
+def _served_with_request_log(extra: str = "") -> tuple[WsServed, List[Dict[str, Any]]]:
+    con = _server_con()
+    events: List[Dict[str, Any]] = []
+
+    def on_request(session_id: Any, event: str) -> None:
+        events.append(json.loads(event))
+
+    con.create_function("log_request", on_request, [UUID, VARCHAR], VARCHAR, null_handling="special", side_effects=True)
+    return WsServed(con, f"'db', on_request => 'log_request'{extra}"), events
+
+
+async def _until_end(ws: Any, req_id: int) -> Dict[str, Any]:
+    while True:
+        header, _ = await _recv(ws)
+        if header.get("id") == req_id and header["t"] in (FT_RESP_END, FT_ERR):
+            return header
+
+
+def test_on_request_logs_every_request() -> None:
+    served, events = _served_with_request_log()
+
+    async def client() -> None:
+        async with websockets.connect(served.url()) as ws:
+            assert (await hello(ws))["t"] == FT_HELLO_ACK
+            assert (await open_session(ws, 1, "db"))["t"] == FT_OPEN_ACK
+            await _query(ws, "SELECT id, name FROM db.users ORDER BY id", req_id=1)
+            await ws.send(
+                pack_frame({"t": FT_REQ, "id": 2, "op": OP_EXEC, "sql": "UPDATE db.users SET id = id", "ns": 1})
+            )
+            assert (await _until_end(ws, 2))["t"] == FT_RESP_END
+            await ws.send(pack_frame({"t": FT_REQ, "id": 3, "op": OP_QUERY, "sql": "SELECT * FROM nope", "ns": 1}))
+            assert (await _until_end(ws, 3))["t"] == FT_ERR
+            await ws.send(pack_frame({"t": FT_REQ, "id": 4, "op": OP_CATALOG_LIST}))
+            assert (await _until_end(ws, 4))["t"] == FT_RESP_END
+            await ws.send(pack_frame({"t": FT_REQ, "id": 5, "op": OP_QUERY, "sql": "SELECT 1", "ns": 9}))
+            assert (await _until_end(ws, 5))["t"] == FT_ERR
+
+    asyncio.run(asyncio.wait_for(client(), TIMEOUT))
+    served.finish()
+    by_id = {e["req_id"]: e for e in events}
+    assert sorted(by_id) == [1, 2, 3, 4, 5], events
+
+    query = by_id[1]
+    assert query["op"] == "QUERY" and query["catalog"] == "db" and query["ns"] == 1
+    assert query["sql"] == "SELECT id, name FROM db.users ORDER BY id" and query["target"] is None
+    assert query["outcome"] == "ok" and query["ended_by"] == "self" and query["forwarded"] is False
+    assert query["rows"] == 3 and query["frames"] >= 3 and query["bytes"] > 0
+    assert query["queue_ms"] is not None and query["duration_ms"] >= query["queue_ms"]
+    assert query["error_type"] is None and query["start_ts"] > 0
+
+    assert by_id[2]["op"] == "EXEC" and by_id[2]["rows"] == 3 and by_id[2]["outcome"] == "ok"
+
+    assert by_id[3]["outcome"] == "error" and by_id[3]["ended_by"] == "self"
+    assert by_id[3]["error_type"] == "CatalogException" and "nope" in by_id[3]["error_msg"]
+
+    assert by_id[4]["op"] == "CATALOG_LIST" and by_id[4]["outcome"] == "ok" and by_id[4]["ended_by"] == "inline"
+    assert by_id[4]["frames"] == 2 and by_id[4]["queue_ms"] is None
+
+    assert by_id[5]["outcome"] == "error" and by_id[5]["ended_by"] == "inline"
+    assert "unknown session" in by_id[5]["error_msg"]
+
+
+async def _start_parked_stream(ws: Any, req_id: int) -> None:
+    """A stream of one-row frames that parks once its default credits are spent; returns after its first chunk."""
+    await ws.send(
+        pack_frame(
+            {"t": FT_REQ, "id": req_id, "op": OP_QUERY, "sql": "SELECT * FROM range(100000)", "_batch_rows": 1, "ns": 1}
+        )
+    )
+    header, _ = await _recv(ws)
+    assert header["t"] == FT_RESP_SCHEMA, header
+    header, _ = await _recv(ws)
+    assert header["t"] == FT_RESP_CHUNK, header
+
+
+def test_on_request_logs_client_cancel() -> None:
+    served, events = _served_with_request_log()
+
+    async def client() -> None:
+        async with websockets.connect(served.url()) as ws:
+            assert (await hello(ws))["t"] == FT_HELLO_ACK
+            assert (await open_session(ws, 1, "db"))["t"] == FT_OPEN_ACK
+            await _start_parked_stream(ws, 1)
+            await ws.send(pack_frame({"t": FT_CANCEL, "id": 1, "ns": 1}))
+            end = await _until_end(ws, 1)
+            assert end["t"] == FT_RESP_END and end.get("cancelled") is True, end
+
+    asyncio.run(asyncio.wait_for(client(), TIMEOUT))
+    served.finish()
+    assert len(events) == 1, events
+    assert events[0]["outcome"] == "cancelled" and events[0]["ended_by"] == "client"
+    assert events[0]["rows"] is not None and events[0]["rows"] > 0
+
+
+def test_on_request_logs_idle_stream_timeout() -> None:
+    served, events = _served_with_request_log(", idle_stream_timeout_ms => 200")
+
+    async def client() -> None:
+        async with websockets.connect(served.url()) as ws:
+            assert (await hello(ws))["t"] == FT_HELLO_ACK
+            assert (await open_session(ws, 1, "db"))["t"] == FT_OPEN_ACK
+            await _start_parked_stream(ws, 1)
+            assert (await _until_end(ws, 1))["t"] == FT_ERR
+
+    asyncio.run(asyncio.wait_for(client(), TIMEOUT))
+    served.finish()
+    assert len(events) == 1, events
+    assert events[0]["outcome"] == "error" and events[0]["ended_by"] == "idle"
+    assert events[0]["error_type"] == "IOException" and events[0]["parked_ms"] > 0
+
+
+def test_on_request_that_raises_does_not_break_serving() -> None:
+    con = _server_con()
+    calls: List[str] = []
+
+    def on_request(session_id: Any, event: str) -> None:
+        calls.append(event)
+        raise RuntimeError("logger is down")
+
+    con.create_function("bad_log", on_request, [UUID, VARCHAR], VARCHAR, null_handling="special", side_effects=True)
+    served = WsServed(con, "'db', on_request => 'bad_log'")
+
+    async def client() -> None:
+        async with websockets.connect(served.url()) as ws:
+            assert (await hello(ws))["t"] == FT_HELLO_ACK
+            assert (await open_session(ws, 1, "db"))["t"] == FT_OPEN_ACK
+            for req_id in (1, 2):
+                table = await _query(ws, "SELECT id FROM db.users ORDER BY id", req_id=req_id)
+                assert table.to_pydict() == {"id": [1, 2, 3]}
+
+    asyncio.run(asyncio.wait_for(client(), TIMEOUT))
+    served.finish()
+    assert len(calls) == 2
 
 
 def test_serve_close_ends_connection_with_code() -> None:

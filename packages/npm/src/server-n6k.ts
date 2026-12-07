@@ -1,4 +1,7 @@
-import { createCatalogStore, type CatalogInputs } from "./attach/catalog-states";
+import {
+  createCatalogStore,
+  type CatalogInputs,
+} from "./attach/catalog-states";
 import { borrow, type ConnectionLike } from "./connection-shape";
 import { parseSqlTables } from "./metadata/parse-sql-tables";
 import { splitStatements } from "./metadata/split-statements";
@@ -19,7 +22,11 @@ export function serverN6k(
       tablesOf: parseSqlTables,
       tableMeta: describeN6kTable,
       splitStatements,
-      catalogs: createCatalogStore(() => unsubscribe, aliases, () => NO_INPUTS),
+      catalogs: createCatalogStore(
+        () => unsubscribe,
+        aliases,
+        () => NO_INPUTS,
+      ),
     },
   };
 }

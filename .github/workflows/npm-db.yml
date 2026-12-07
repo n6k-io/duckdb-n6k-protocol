@@ -25,9 +25,4 @@ jobs:
 
       - run: bun install
 
-      - run: bun lint
-
-      - run: bun test
-        env:
-          BACKEND: skip
-          TEST_SERVER: skip
+      - run: bun run ci
