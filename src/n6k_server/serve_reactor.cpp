@@ -68,12 +68,6 @@ static RequestOrigin OriginOf(const msgpack::object &header, uint8_t op) {
 	origin.received_unix_ms =
 	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
 	        .count();
-	auto sql = GetStr(header, "sql");
-	if (!sql.empty()) {
-		origin.subject = TruncateUtf8(std::move(sql), MAX_REQUEST_SUBJECT_BYTES);
-		origin.subject_is_sql = true;
-		return origin;
-	}
 	auto schema = GetStr(header, "schema");
 	auto name = GetStr(header, "table");
 	if (name.empty()) {
@@ -91,6 +85,22 @@ static int64_t MsSince(std::chrono::steady_clock::time_point from, std::chrono::
 	return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
 }
 
+static int64_t UnixMsAt(std::chrono::steady_clock::time_point at) {
+	const auto now_unix =
+	    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
+	        .count();
+	return now_unix - MsSince(at, std::chrono::steady_clock::now());
+}
+
+static std::string UpperVerb(CrossingVerb verb) {
+	return StringUtil::Upper(CrossingVerbName(verb));
+}
+
+static RequestEnd EndOfError(const ErrorData &error, RequestEnd::By by) {
+	return RequestEnd::Error(n6k::WireExceptionName(error.Type()), error.RawMessage(),
+	                         n6k::IsRetriableExceptionType(error.Type()), by);
+}
+
 static const char *OutcomeName(RequestEnd::Outcome outcome) {
 	switch (outcome) {
 	case RequestEnd::Outcome::OK:
@@ -101,6 +111,10 @@ static const char *OutcomeName(RequestEnd::Outcome outcome) {
 		return "cancelled";
 	case RequestEnd::Outcome::ABORTED:
 		return "aborted";
+	case RequestEnd::Outcome::COMMITTED:
+		return "commit";
+	case RequestEnd::Outcome::ROLLED_BACK:
+		return "rollback";
 	}
 	return "unknown";
 }
@@ -125,45 +139,81 @@ static const char *EndedByName(RequestEnd::By by) {
 	return "unknown";
 }
 
+static const char *KindName(RequestEvent::Kind kind) {
+	switch (kind) {
+	case RequestEvent::Kind::REQUEST:
+		return "request";
+	case RequestEvent::Kind::LINK:
+		return "link";
+	case RequestEvent::Kind::STATEMENT:
+		return "statement";
+	}
+	return "unknown";
+}
+
 static std::string RequestEventJson(const RequestEvent &event) {
+	using Kind = RequestEvent::Kind;
 	auto *doc = duckdb_yyjson::yyjson_mut_doc_new(nullptr);
 	auto *root = duckdb_yyjson::yyjson_mut_obj(doc);
 	duckdb_yyjson::yyjson_mut_doc_set_root(doc, root);
 	auto add_str = [&](const char *key, const std::string &value) {
 		duckdb_yyjson::yyjson_mut_obj_add_strncpy(doc, root, key, value.c_str(), value.size());
 	};
+	auto add_int = [&](const char *key, int64_t value) {
+		duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, key, value);
+	};
 	auto add_int_or_null = [&](const char *key, int64_t value) {
 		if (value < 0) {
 			duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, key);
 		} else {
-			duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, key, value);
+			add_int(key, value);
 		}
 	};
-	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "ns", event.ns);
-	duckdb_yyjson::yyjson_mut_obj_add_uint(doc, root, "req_id", event.req_id);
-	duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "op", OpName(event.origin.op));
-	add_str("catalog", event.catalog);
-	if (event.origin.subject_is_sql) {
-		add_str("sql", event.origin.subject);
-		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "target");
+	duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "kind", KindName(event.kind));
+	add_int("ns", event.ns);
+	if (event.kind == Kind::REQUEST) {
+		duckdb_yyjson::yyjson_mut_obj_add_uint(doc, root, "req_id", event.req_id);
+		duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "op", OpName(event.origin.op));
 	} else {
-		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "sql");
+		duckdb_yyjson::yyjson_mut_obj_add_uint(doc, root, "link", event.link);
+	}
+	add_str("catalog", event.catalog);
+	if (event.kind == Kind::REQUEST) {
 		if (event.origin.subject.empty()) {
 			duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "target");
 		} else {
 			add_str("target", event.origin.subject);
 		}
 	}
-	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "start_ts", event.origin.received_unix_ms);
-	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "duration_ms", event.duration_ms);
-	add_int_or_null("queue_ms", event.queue_ms);
-	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "parked_ms", event.parked_ms);
-	add_int_or_null("rows", event.rows);
-	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "bytes", event.bytes);
-	duckdb_yyjson::yyjson_mut_obj_add_int(doc, root, "frames", event.frames);
+	if (event.kind == Kind::STATEMENT) {
+		add_int("seq", event.statements);
+		add_str("verb", event.verb);
+		auto *tables = duckdb_yyjson::yyjson_mut_obj_add_arr(doc, root, "tables");
+		for (auto &table : event.tables) {
+			duckdb_yyjson::yyjson_mut_arr_add_strncpy(doc, tables, table.c_str(), table.size());
+		}
+	}
+	if (event.kind == Kind::LINK) {
+		add_int("statements", event.statements);
+	}
+	add_int("start_ts", event.origin.received_unix_ms);
+	add_int("duration_ms", event.duration_ms);
+	if (event.kind == Kind::REQUEST) {
+		add_int_or_null("queue_ms", event.queue_ms);
+		add_int("parked_ms", event.parked_ms);
+	}
+	if (event.kind != Kind::LINK) {
+		add_int_or_null("rows", event.rows);
+	}
+	if (event.kind != Kind::STATEMENT) {
+		add_int("bytes", event.bytes);
+		add_int("frames", event.frames);
+	}
 	duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "outcome", OutcomeName(event.end.outcome));
 	duckdb_yyjson::yyjson_mut_obj_add_str(doc, root, "ended_by", EndedByName(event.end.by));
-	duckdb_yyjson::yyjson_mut_obj_add_bool(doc, root, "forwarded", event.forwarded);
+	if (event.kind != Kind::STATEMENT) {
+		duckdb_yyjson::yyjson_mut_obj_add_bool(doc, root, "forwarded", event.forwarded);
+	}
 	if (event.end.outcome == RequestEnd::Outcome::FAILED) {
 		add_str("error_type", event.end.error_type);
 		add_str("error_msg", event.end.error_msg);
@@ -171,7 +221,9 @@ static std::string RequestEventJson(const RequestEvent &event) {
 		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "error_type");
 		duckdb_yyjson::yyjson_mut_obj_add_null(doc, root, "error_msg");
 	}
-	duckdb_yyjson::yyjson_mut_obj_add_bool(doc, root, "retriable", event.end.retriable);
+	if (event.kind == Kind::REQUEST) {
+		duckdb_yyjson::yyjson_mut_obj_add_bool(doc, root, "retriable", event.end.retriable);
+	}
 	return SerializeJsonDocAndFree(doc);
 }
 
@@ -808,7 +860,8 @@ int64_t ServeReactor::CancelInflight(const std::string &catalog) {
 	}
 	for (auto &link : links) {
 		running++;
-		CancelServedLink(*link, "n6k_server: catalog \"" + catalog + "\" cancelled its running requests");
+		CancelServedLink(*link, "n6k_server: catalog \"" + catalog + "\" cancelled its running requests",
+		                 RequestEnd::By::HOST);
 	}
 	return running;
 }
@@ -1026,7 +1079,7 @@ void ServeReactor::EvictForwarded(Upstream &up, const std::string &catalog, cons
 		}
 		const auto ns = fwd->first;
 		std::vector<std::pair<uint32_t, ForwardedReq>> inflight;
-		std::vector<uint32_t> links;
+		std::vector<std::pair<uint32_t, ForwardedLink>> links;
 		bool opening;
 		{
 			std::lock_guard<std::mutex> lk(up.track_mu);
@@ -1040,12 +1093,12 @@ void ServeReactor::EvictForwarded(Upstream &up, const std::string &catalog, cons
 					++entry;
 				}
 			}
-			for (auto key = up.links.begin(); key != up.links.end();) {
-				if (key->ns == ns) {
-					links.push_back(key->req_id);
-					key = up.links.erase(key);
+			for (auto entry = up.links.begin(); entry != up.links.end();) {
+				if (entry->first.ns == ns) {
+					links.emplace_back(entry->first.req_id, std::move(entry->second));
+					entry = up.links.erase(entry);
 				} else {
-					++key;
+					++entry;
 				}
 			}
 		}
@@ -1058,8 +1111,9 @@ void ServeReactor::EvictForwarded(Upstream &up, const std::string &catalog, cons
 			                   RequestEnd::Error("InvalidInputException", reason, false, RequestEnd::By::EVICT));
 		}
 		const ErrorData link_error(ExceptionType::INVALID_INPUT, reason);
-		for (auto link : links) {
-			SendFrame(PackLinkEnd(ns, link, &link_error));
+		for (auto &link : links) {
+			SendFrame(PackLinkEnd(ns, link.first, &link_error));
+			EmitForwardedLinkEvent(ns, link.first, link.second, EndOfError(link_error, RequestEnd::By::EVICT));
 		}
 		up.Send(PackCloseSession(ns));
 		fwd = forwarded_.erase(fwd);
@@ -1077,7 +1131,7 @@ void ServeReactor::ApplyUpstreamGone(int id, const std::string &reason_in) {
 	std::string reason = reason_in;
 	std::unordered_set<int64_t> opening;
 	std::unordered_map<InflightKey, ForwardedReq, InflightKeyHash> inflight;
-	std::unordered_set<InflightKey, InflightKeyHash> links;
+	std::unordered_map<InflightKey, ForwardedLink, InflightKeyHash> links;
 	{
 		std::lock_guard<std::mutex> lk(up->track_mu);
 		if (reason.empty()) {
@@ -1121,9 +1175,11 @@ void ServeReactor::ApplyUpstreamGone(int id, const std::string &reason_in) {
 			}
 		}
 		const ErrorData link_error(ExceptionType::IO, message);
-		for (auto &key : links) {
-			if (key.ns == ns) {
-				SendFrame(PackLinkEnd(ns, key.req_id, &link_error));
+		for (auto &entry : links) {
+			if (entry.first.ns == ns) {
+				SendFrame(PackLinkEnd(ns, entry.first.req_id, &link_error));
+				EmitForwardedLinkEvent(ns, entry.first.req_id, entry.second,
+				                       EndOfError(link_error, RequestEnd::By::EVICT));
 			}
 		}
 		fwd = forwarded_.erase(fwd);
@@ -1220,6 +1276,9 @@ void ServeReactor::UpstreamReaderLoop(Upstream &up) {
 				bool refused = false;
 				bool ended = false;
 				ForwardedReq ended_req;
+				bool link_ended = false;
+				ForwardedLink ended_link;
+				const auto link_id = static_cast<uint32_t>(GetInt(h, "link", 0));
 				{
 					std::lock_guard<std::mutex> lk(up.track_mu);
 					if (up.forwarded.count(ns) == 0) {
@@ -1243,7 +1302,24 @@ void ServeReactor::UpstreamReaderLoop(Upstream &up) {
 								up.inflight.erase(req);
 							}
 						}
+					} else if (IsLinkFrame(type)) {
+						auto open = up.links.find(InflightKey {ns, link_id});
+						if (open != up.links.end()) {
+							open->second.bytes += static_cast<int64_t>(frame.size());
+							open->second.frames++;
+							if (type == FrameType::LINK_END) {
+								link_ended = true;
+								ended_link = std::move(open->second);
+								up.links.erase(open);
+							}
+						}
 					}
+				}
+				if (link_ended) {
+					const auto error = ErrorOf(h);
+					EmitForwardedLinkEvent(ns, link_id, ended_link,
+					                       error.HasError() ? EndOfError(error, RequestEnd::By::SELF)
+					                                        : RequestEnd::Ok());
 				}
 				if (ended) {
 					EmitForwardedEvent(ns, req_id, ended_req, ForwardedEnd(type, h));
@@ -1337,7 +1413,7 @@ void ServeReactor::EvictSession(int64_t ns, const std::string &reason) {
 		AnswerInlineError(ns, req.req_id, req.sess.catalog, req.origin, "InvalidInputException", reason,
 		                  RequestEnd::By::EVICT);
 	}
-	StopLinksOf(ns, reason);
+	StopLinksOf(ns, reason, RequestEnd::By::EVICT);
 	CloseSessionAndCancelItsRequests(ns);
 	for (auto &req : inflight) {
 		if (req.second) {
@@ -1415,12 +1491,32 @@ struct FarRun {
 
 void ServeReactor::RunServedLink(const std::shared_ptr<ServedLink> &link) {
 	ErrorData failure;
+	auto end = CrossingFarEnd::ROLLED_BACK;
 	try {
 		CrossingFarOptions options;
 		auto *entry = link.get();
 		options.catalogs = [this, entry](const string &catalog) {
 			AdmitPlanCatalog(*entry, catalog);
 		};
+		if (!options_.on_request.empty()) {
+			options.statements = [this, entry](const CrossingFarStatement &statement) {
+				entry->statements++;
+				RequestEvent event;
+				event.kind = RequestEvent::Kind::STATEMENT;
+				event.ns = entry->ns;
+				event.link = entry->link;
+				event.catalog = entry->catalog;
+				event.statements = entry->statements;
+				event.verb = UpperVerb(statement.verb);
+				event.tables = statement.tables;
+				event.rows = statement.rows.IsValid() ? static_cast<int64_t>(statement.rows.GetIndex()) : -1;
+				event.origin.received = statement.started;
+				event.origin.received_unix_ms = UnixMsAt(statement.started);
+				event.end =
+				    statement.error.HasError() ? EndOfError(statement.error, RequestEnd::By::SELF) : RequestEnd::Ok();
+				EmitRequestEvent(std::move(event));
+			};
+		}
 		auto run = std::make_shared<FarRun>(db_, link->catalog, std::move(options));
 		MarkServed(*run->connection.context);
 		string cancel_reason;
@@ -1434,23 +1530,51 @@ void ServeReactor::RunServedLink(const std::shared_ptr<ServedLink> &link) {
 		if (cancelled) {
 			run->far.Cancel(cancel_reason);
 		}
-		run->far.Serve(*link->state);
+		end = run->far.Serve(*link->state);
 	} catch (const std::exception &ex) {
 		failure = ErrorData(ex);
 	}
+	auto by = RequestEnd::By::SELF;
+	bool closed = false;
 	{
 		std::lock_guard<std::mutex> guard(link->mu);
 		link->far.reset();
 		// A client waiting on a stream the statement never reached hears why from this.
 		if (link->cancelled) {
 			failure = ErrorData(ExceptionType::INTERRUPT, link->cancel_reason);
+			by = link->cancelled_by;
+			closed = link->cancel_is_rollback;
 		}
 	}
 	SendFrame(PackLinkEnd(link->ns, link->link, failure.HasError() ? &failure : nullptr));
+	if (!options_.on_request.empty()) {
+		RequestEvent event;
+		event.kind = RequestEvent::Kind::LINK;
+		event.ns = link->ns;
+		event.link = link->link;
+		event.catalog = link->catalog;
+		event.statements = link->statements;
+		event.origin.received = link->opened;
+		event.origin.received_unix_ms = link->opened_unix_ms;
+		event.bytes = link->bytes.load();
+		event.frames = link->frames.load();
+		if (closed) {
+			event.end.outcome = RequestEnd::Outcome::ROLLED_BACK;
+			event.end.by = by;
+		} else if (by == RequestEnd::By::CLIENT) {
+			event.end = RequestEnd::Cancelled(by);
+		} else if (failure.HasError()) {
+			event.end = EndOfError(failure, by);
+		} else {
+			event.end.outcome =
+			    end == CrossingFarEnd::COMMITTED ? RequestEnd::Outcome::COMMITTED : RequestEnd::Outcome::ROLLED_BACK;
+		}
+		EmitRequestEvent(std::move(event));
+	}
 	link->done.store(true);
 }
 
-void ServeReactor::CancelServedLink(ServedLink &link, const std::string &reason) {
+void ServeReactor::CancelServedLink(ServedLink &link, const std::string &reason, RequestEnd::By by, bool rollback) {
 	std::shared_ptr<FarRun> run;
 	{
 		std::lock_guard<std::mutex> guard(link.mu);
@@ -1459,6 +1583,8 @@ void ServeReactor::CancelServedLink(ServedLink &link, const std::string &reason)
 		}
 		link.cancelled = true;
 		link.cancel_reason = reason;
+		link.cancelled_by = by;
+		link.cancel_is_rollback = rollback;
 		run = link.far;
 	}
 	link.state->Fail(ErrorData(ExceptionType::INTERRUPT, reason));
@@ -1467,13 +1593,31 @@ void ServeReactor::CancelServedLink(ServedLink &link, const std::string &reason)
 	}
 }
 
+void ServeReactor::RefuseLink(int64_t ns, uint32_t id, const std::string &catalog,
+                              std::chrono::steady_clock::time_point opened, const ErrorData &error) {
+	auto frame = PackLinkEnd(ns, id, &error);
+	RequestEvent event;
+	event.kind = RequestEvent::Kind::LINK;
+	event.ns = ns;
+	event.link = id;
+	event.catalog = catalog;
+	event.origin.received = opened;
+	event.origin.received_unix_ms = UnixMsAt(opened);
+	event.bytes = static_cast<int64_t>(frame.size());
+	event.frames = 1;
+	event.end = EndOfError(error, RequestEnd::By::INLINE);
+	SendFrame(std::move(frame));
+	EmitRequestEvent(std::move(event));
+}
+
 void ServeReactor::OpenServedLink(int64_t ns, uint32_t id) {
 	const InflightKey key {ns, id};
+	const auto opened = std::chrono::steady_clock::now();
 	const std::string *catalog = LookupSessionCatalog(ns);
 	if (catalog == nullptr) {
 		const ErrorData error(ExceptionType::INVALID_INPUT,
 		                      "unknown session ns=" + std::to_string(ns) + "; send FT_OPEN first");
-		SendFrame(PackLinkEnd(ns, id, &error));
+		RefuseLink(ns, id, "", opened, error);
 		return;
 	}
 	std::lock_guard<std::mutex> lk(links_mu_);
@@ -1483,15 +1627,21 @@ void ServeReactor::OpenServedLink(int64_t ns, uint32_t id) {
 	if (links_.size() >= static_cast<size_t>(options_.max_links)) {
 		const ErrorData error(ExceptionType::INVALID_INPUT, "too many open transactions on this connection (limit " +
 		                                                        std::to_string(options_.max_links) + ")");
-		SendFrame(PackLinkEnd(ns, id, &error));
+		RefuseLink(ns, id, *catalog, opened, error);
 		return;
 	}
 	auto link = std::make_shared<ServedLink>();
 	link->ns = ns;
 	link->link = id;
 	link->catalog = *catalog;
-	link->state = std::make_shared<N6kLinkState>(db_, ns, id, idx_t(1),
-	                                             [this](std::string frame) { SendFrame(std::move(frame)); });
+	link->opened = opened;
+	link->opened_unix_ms = UnixMsAt(opened);
+	auto *counted = link.get();
+	link->state = std::make_shared<N6kLinkState>(db_, ns, id, idx_t(1), [this, counted](std::string frame) {
+		counted->bytes += static_cast<int64_t>(frame.size());
+		counted->frames++;
+		SendFrame(std::move(frame));
+	});
 	links_[key] = link;
 	link->thread = std::thread([this, link]() { RunServedLink(link); });
 }
@@ -1524,11 +1674,11 @@ void ServeReactor::HandleLinkFrame(FrameType type, int64_t ns, const msgpack::ob
 	switch (type) {
 	case FrameType::LINK_CANCEL:
 		cancels_.fetch_add(1);
-		CancelServedLink(*link, "n6k_server: the client cancelled its transaction");
+		CancelServedLink(*link, "n6k_server: the client cancelled its transaction", RequestEnd::By::CLIENT);
 		break;
 	case FrameType::LINK_CLOSE:
 		link->closing = true;
-		CancelServedLink(*link, "n6k_server: the client closed its transaction");
+		CancelServedLink(*link, "n6k_server: the client closed its transaction", RequestEnd::By::CLIENT, true);
 		break;
 	case FrameType::STREAM_DATA:
 		if (GetInt(header, "stream", -1) == 0 && held_.count(link->catalog) != 0) {
@@ -1592,7 +1742,7 @@ void ServeReactor::ReapLinks() {
 	}
 }
 
-void ServeReactor::StopLinksOf(int64_t ns, const std::string &reason) {
+void ServeReactor::StopLinksOf(int64_t ns, const std::string &reason, RequestEnd::By by) {
 	std::vector<std::shared_ptr<ServedLink>> links;
 	{
 		std::lock_guard<std::mutex> lk(links_mu_);
@@ -1606,7 +1756,7 @@ void ServeReactor::StopLinksOf(int64_t ns, const std::string &reason) {
 		}
 	}
 	for (auto &link : links) {
-		CancelServedLink(*link, reason);
+		CancelServedLink(*link, reason, by, by == RequestEnd::By::CLIENT);
 	}
 }
 
@@ -1620,7 +1770,7 @@ void ServeReactor::StopAllLinks() {
 	}
 	for (auto &link : links) {
 		if (!link->done.load()) {
-			CancelServedLink(*link, "n6k_server: the connection is closing");
+			CancelServedLink(*link, "n6k_server: the connection is closing", RequestEnd::By::SHUTDOWN);
 		}
 	}
 	for (auto &link : links) {
@@ -1686,7 +1836,7 @@ void ServeReactor::CloseSessionAndCancelItsRequests(int64_t ns) {
 			QueueParked(entry.second, RequestTask::Kind::CANCEL);
 		}
 	}
-	StopLinksOf(ns, "n6k_server: the session closed");
+	StopLinksOf(ns, "n6k_server: the session closed", RequestEnd::By::CLIENT);
 }
 
 void ServeReactor::ExpireIdle() {
@@ -1714,7 +1864,7 @@ void ServeReactor::ExpireIdle() {
 			}
 		}
 		for (auto &entry : expired) {
-			CancelServedLink(*entry.first, entry.second);
+			CancelServedLink(*entry.first, entry.second, RequestEnd::By::IDLE);
 		}
 	}
 	if (options_.idle_stream_timeout_ms > 0) {
@@ -2334,6 +2484,21 @@ void ServeReactor::EmitForwardedEvent(int64_t ns, uint32_t req_id, const Forward
 	EmitRequestEvent(std::move(event));
 }
 
+void ServeReactor::EmitForwardedLinkEvent(int64_t ns, uint32_t link, const ForwardedLink &forwarded, RequestEnd end) {
+	RequestEvent event;
+	event.kind = RequestEvent::Kind::LINK;
+	event.ns = ns;
+	event.link = link;
+	event.catalog = forwarded.catalog;
+	event.origin.received = forwarded.opened;
+	event.origin.received_unix_ms = forwarded.opened_unix_ms;
+	event.forwarded = true;
+	event.bytes = forwarded.bytes;
+	event.frames = forwarded.frames;
+	event.end = std::move(end);
+	EmitRequestEvent(std::move(event));
+}
+
 void ServeReactor::AnswerInline(RequestEvent event, std::string terminal) {
 	event.bytes += static_cast<int64_t>(terminal.size());
 	event.frames++;
@@ -2508,11 +2673,22 @@ int64_t ServeReactor::Run() {
 						std::lock_guard<std::mutex> lk(up.track_mu);
 						up.inflight.emplace(InflightKey {ns, req_id}, std::move(req));
 					} else if (type == FrameType::LINK_OPEN) {
+						ForwardedLink forwarded;
+						forwarded.catalog = fwd->second.catalog;
+						forwarded.opened = std::chrono::steady_clock::now();
+						forwarded.opened_unix_ms = UnixMsAt(forwarded.opened);
 						std::lock_guard<std::mutex> lk(up.track_mu);
-						up.links.insert(InflightKey {ns, static_cast<uint32_t>(GetInt(h, "link", 0))});
+						up.links.emplace(InflightKey {ns, static_cast<uint32_t>(GetInt(h, "link", 0))},
+						                 std::move(forwarded));
 					} else if (type == FrameType::LINK_CLOSE) {
+						const auto link_id = static_cast<uint32_t>(GetInt(h, "link", 0));
 						std::lock_guard<std::mutex> lk(up.track_mu);
-						up.links.erase(InflightKey {ns, static_cast<uint32_t>(GetInt(h, "link", 0))});
+						auto open = up.links.find(InflightKey {ns, link_id});
+						if (open != up.links.end()) {
+							EmitForwardedLinkEvent(ns, link_id, open->second,
+							                       RequestEnd::Cancelled(RequestEnd::By::CLIENT));
+							up.links.erase(open);
+						}
 					} else if (type == FrameType::CANCEL && req_id == 0) {
 						{
 							std::lock_guard<std::mutex> lk(up.track_mu);
@@ -2527,8 +2703,14 @@ int64_t ServeReactor::Run() {
 								                   RequestEnd::Cancelled(RequestEnd::By::CLIENT));
 								entry = up.inflight.erase(entry);
 							}
-							for (auto key = up.links.begin(); key != up.links.end();) {
-								key = key->ns == ns ? up.links.erase(key) : std::next(key);
+							for (auto entry = up.links.begin(); entry != up.links.end();) {
+								if (entry->first.ns != ns) {
+									++entry;
+									continue;
+								}
+								EmitForwardedLinkEvent(ns, entry->first.req_id, entry->second,
+								                       RequestEnd::Cancelled(RequestEnd::By::CLIENT));
+								entry = up.links.erase(entry);
 							}
 						}
 						forwarded_.erase(fwd);

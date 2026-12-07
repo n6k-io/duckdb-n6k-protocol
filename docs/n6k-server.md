@@ -165,30 +165,52 @@ quickly and send later replies with `n6k_serve_send_text`. At most `MAX_QUEUED_T
 messages wait for it; past that a request is answered `-32000` (server busy) and a notification is
 dropped.
 
-`on_request` gets one JSON event per `REQ` once it has ended: run by a worker, answered by the
-reader without running (`CATALOG_LIST`, an unknown session, a refused or held request), or
-forwarded upstream. One thread per session calls it, in end order. At most
-`MAX_QUEUED_REQUEST_EVENTS` events wait for it; past that an event is dropped, and the count is
-logged when the serve ends.
+`on_request` gets one JSON event for each thing a client asks of the serve, once it has ended. Its
+`kind` says which:
+
+- `statement`: one SQL statement the client ran on an attached catalog: a SELECT, a write or DDL.
+  These run on a link, the client's transaction.
+- `link`: that transaction as it ended, refused at `LINK_OPEN`, or forwarded upstream.
+- `request`: a `REQ` (`n6k_query` / `n6k_exec`, catalog and table lookups, RPC), whether a worker
+  ran it, the reader answered it (`CATALOG_LIST`, an unknown session, a refused or held request),
+  or it was forwarded upstream.
+
+No event carries SQL text: a statement is logged by its verb and the tables it names. One thread
+per session calls `on_request`, in end order. At most `MAX_QUEUED_REQUEST_EVENTS` events wait for
+it; past that an event is dropped, and the count is logged when the serve ends.
 
 ```json
-{"ns": 1, "req_id": 7, "op": "QUERY", "catalog": "db", "sql": "SELECT 1", "target": null,
- "start_ts": 1765100000000, "duration_ms": 12, "queue_ms": 0, "parked_ms": 0,
- "rows": 1, "bytes": 412, "frames": 3, "outcome": "ok", "ended_by": "self",
+{"kind": "statement", "ns": 1, "link": 3, "catalog": "db", "seq": 1, "verb": "DELETE",
+ "tables": ["main.users"], "start_ts": 1765100000000, "duration_ms": 3, "rows": 1,
+ "outcome": "ok", "ended_by": "self", "error_type": null, "error_msg": null}
+{"kind": "link", "ns": 1, "link": 3, "catalog": "db", "statements": 1,
+ "start_ts": 1765100000000, "duration_ms": 4, "bytes": 512, "frames": 4, "outcome": "commit",
+ "ended_by": "self", "forwarded": false, "error_type": null, "error_msg": null}
+{"kind": "request", "ns": 1, "req_id": 7, "op": "TABLE_SCHEMA", "catalog": "db",
+ "target": "main.users", "start_ts": 1765100000000, "duration_ms": 2, "queue_ms": 0,
+ "parked_ms": 0, "rows": null, "bytes": 212, "frames": 2, "outcome": "ok", "ended_by": "self",
  "forwarded": false, "error_type": null, "error_msg": null, "retriable": false}
 ```
 
-- `sql` is the request's sql; otherwise `target` is the object it names (`schema.table`,
-  `schema.function`, ...). Either is cut to `MAX_REQUEST_SUBJECT_BYTES`.
-- `start_ts` is Unix ms when the reader received the `REQ`. `duration_ms` runs from then to the
-  end, `queue_ms` to when a worker started it (null if none did), and `parked_ms` is the time spent
+- `verb` is SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER or DROP. `tables` lists what the
+  statement reads or writes as `schema.table`, or `catalog.schema.table` outside the served
+  catalog. `seq` is the statement's place in its link, from 1.
+- `rows`: a write's rows written; a SELECT's rows sent to the client, which is fewer than the
+  result when the client finishes the query (an aggregate it completes, say). Null for DDL, for
+  ops that return no rows, and for host-generator RPC streams. A forwarded request has the
+  upstream's rowcount, if it sent one.
+- `target` names a request's object (`schema.table`, `schema.function`, ...), cut to
+  `MAX_REQUEST_SUBJECT_BYTES`; null for `n6k_query` / `n6k_exec`.
+- `start_ts` is Unix ms when it started. `duration_ms` runs from then to its end. A request's
+  `queue_ms` runs to when a worker started it (null if none did), and `parked_ms` is its time
   waiting for credit.
-- `rows` is null for ops that return no rows and for host-generator RPC streams. For a forwarded
-  request it is the upstream's rowcount, if it sent one.
-- `outcome` is `ok`, `error`, `cancelled` or `aborted` (dropped at shutdown, with no terminal frame).
-- `ended_by` is `self`, `client` (`CANCEL`, or the session closed), `host`
-  (`n6k_serve_cancel_inflight`), `idle` (`idle_stream_timeout_ms`), `evict` (the catalog or
-  upstream went away), `shutdown` or `inline` (answered by the reader).
+- `outcome`: `ok`, `error`, `cancelled` or `aborted` (dropped at shutdown, with no terminal
+  frame); a link that ran its transaction to the end has `commit` or `rollback` instead of `ok`,
+  and one the client closed (as it does after a failed statement) has `rollback`. A
+  forwarded link reports `ok`, as its upstream does not say which.
+- `ended_by`: `self`, `client` (`CANCEL`, a closed link or session), `host`
+  (`n6k_serve_cancel_inflight`), `idle` (`idle_stream_timeout_ms`, `idle_txn_timeout_ms`), `evict`
+  (the catalog or upstream went away), `shutdown`, or `inline` (answered by the reader).
 
 With `resolve`, an `OPEN` for a catalog that is not served, pending or failed parks: it gets
 `FT_OPEN_PENDING` every `open_pending_interval_ms`. `resolve` is called once per name, however

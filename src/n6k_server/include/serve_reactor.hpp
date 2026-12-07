@@ -32,6 +32,7 @@ namespace duckdb {
 
 class DatabaseInstance;
 class ClientContext;
+class ErrorData;
 class Connection;
 
 namespace n6k {
@@ -50,15 +51,15 @@ struct SessionRef {
 // What on_request reports about a request besides how it ended, taken when the reader first sees its REQ.
 struct RequestOrigin {
 	uint8_t op = 0;
-	// The sql, else the object the op names; capped at MAX_REQUEST_SUBJECT_BYTES.
+	// The object the op names, never its sql; capped at MAX_REQUEST_SUBJECT_BYTES.
 	std::string subject;
-	bool subject_is_sql = false;
 	std::chrono::steady_clock::time_point received;
 	int64_t received_unix_ms = 0;
 };
 
 struct RequestEnd {
-	enum class Outcome { OK, FAILED, CANCELLED, ABORTED };
+	// COMMITTED and ROLLED_BACK end a link.
+	enum class Outcome { OK, FAILED, CANCELLED, ABORTED, COMMITTED, ROLLED_BACK };
 	// SELF: the request's own handler or stream ended it. A CANCELLED end passed as SELF takes the slot's
 	// `cancelled_by` in EndRequest.
 	enum class By { SELF, CLIENT, HOST, IDLE, EVICT, SHUTDOWN, INLINE };
@@ -128,6 +129,15 @@ struct RequestSlot {
 	int64_t rows = -1;
 };
 
+// A link forwarded upstream and not yet ended. Guarded by its Upstream's `track_mu`.
+struct ForwardedLink {
+	std::string catalog;
+	std::chrono::steady_clock::time_point opened;
+	int64_t opened_unix_ms = 0;
+	int64_t bytes = 0;
+	int64_t frames = 0;
+};
+
 // A request forwarded upstream and not yet ended. Guarded by its Upstream's `track_mu`.
 struct ForwardedReq {
 	RequestOrigin origin;
@@ -148,8 +158,17 @@ struct InflightState {
 
 // One on_request call. -1 rows or queue_ms: not applicable.
 struct RequestEvent {
+	// REQUEST: a REQ. LINK: a link (one transaction) as it ended. STATEMENT: one statement a link ran.
+	enum class Kind { REQUEST, LINK, STATEMENT };
+	Kind kind = Kind::REQUEST;
 	int64_t ns = 0;
 	uint32_t req_id = 0;
+	// LINK and STATEMENT.
+	uint32_t link = 0;
+	// STATEMENT: its place in its link, from 1. LINK: how many it ran.
+	int64_t statements = 0;
+	std::string verb;
+	std::vector<std::string> tables;
 	std::string catalog;
 	RequestOrigin origin;
 	RequestEnd end;
@@ -198,10 +217,20 @@ struct ServedLink {
 	std::vector<std::string> held_control;
 	// A pause holds what the client sends on stream 0: statements and transaction ends.
 
+	std::chrono::steady_clock::time_point opened;
+	int64_t opened_unix_ms = 0;
+	std::atomic<int64_t> bytes {0};
+	std::atomic<int64_t> frames {0};
+	// Its thread only.
+	int64_t statements = 0;
+
 	std::mutex mu;
 	std::shared_ptr<FarRun> far;
 	bool cancelled = false;
 	std::string cancel_reason;
+	RequestEnd::By cancelled_by = RequestEnd::By::SELF;
+	// The client closed the link or its session rather than cancelling: its transaction rolls back.
+	bool cancel_is_rollback = false;
 	// Guarded by the reactor's map_mu_.
 	std::unordered_set<std::string> plan_catalogs;
 };
@@ -239,7 +268,7 @@ struct Upstream {
 	std::unordered_set<int64_t> opening;
 	std::unordered_map<InflightKey, ForwardedReq, InflightKeyHash> inflight;
 	// Links opened through it and not yet closed; req_id is the link id.
-	std::unordered_set<InflightKey, InflightKeyHash> links;
+	std::unordered_map<InflightKey, ForwardedLink, InflightKeyHash> links;
 	// The reader's copy of the reactor's `forwarded_` for this upstream: a frame on any other ns is dropped.
 	std::unordered_set<int64_t> forwarded;
 	// Why it stopped: set by whichever of its reader or writer noticed first.
@@ -421,6 +450,7 @@ private:
 	// Worker thread, as the request retires.
 	void EmitSlotEvent(RequestSlot &slot);
 	void EmitForwardedEvent(int64_t ns, uint32_t req_id, const ForwardedReq &req, RequestEnd end);
+	void EmitForwardedLinkEvent(int64_t ns, uint32_t link, const ForwardedLink &forwarded, RequestEnd end);
 	// Reader thread only. Sends `terminal` as the last frame of a request that never got a slot.
 	void AnswerInline(RequestEvent event, std::string terminal);
 	void AnswerInlineError(int64_t ns, uint32_t req_id, const std::string &catalog, const RequestOrigin &origin,
@@ -687,12 +717,16 @@ private:
 	void HandleLinkFrame(FrameType type, int64_t ns, const msgpack::object &header, const std::string &frame,
 	                     const char *body, size_t body_len);
 	void OpenServedLink(int64_t ns, uint32_t link);
+	// Reader thread only. Answers a LINK_OPEN that gets no link with LINK_END `error`.
+	void RefuseLink(int64_t ns, uint32_t link, const std::string &catalog, std::chrono::steady_clock::time_point opened,
+	                const ErrorData &error);
 	void DeliverHeldControl(const std::string &catalog);
 	void ReapLinks();
-	void StopLinksOf(int64_t ns, const std::string &reason);
+	void StopLinksOf(int64_t ns, const std::string &reason, RequestEnd::By by);
 	void StopAllLinks();
-	// From any thread. Ends the link's transaction; the first reason is what the client hears.
-	void CancelServedLink(ServedLink &link, const std::string &reason);
+	// From any thread. Ends the link's transaction; the first reason is what the client hears, and `by` what on_request
+	// reports.
+	void CancelServedLink(ServedLink &link, const std::string &reason, RequestEnd::By by, bool rollback = false);
 	void RunServedLink(const std::shared_ptr<ServedLink> &link);
 
 	// Workers start only while the queue outgrows the idle ones, up to options_.workers. active_workers_

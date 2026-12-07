@@ -279,7 +279,7 @@ def test_on_request_logs_every_request() -> None:
 
     query = by_id[1]
     assert query["op"] == "QUERY" and query["catalog"] == "db" and query["ns"] == 1
-    assert query["sql"] == "SELECT id, name FROM db.users ORDER BY id" and query["target"] is None
+    assert query["kind"] == "request" and "sql" not in query and query["target"] is None
     assert query["outcome"] == "ok" and query["ended_by"] == "self" and query["forwarded"] is False
     assert query["rows"] == 3 and query["frames"] >= 3 and query["bytes"] > 0
     assert query["queue_ms"] is not None and query["duration_ms"] >= query["queue_ms"]
