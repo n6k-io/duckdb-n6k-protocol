@@ -34,14 +34,6 @@ void PackError(msgpack::packer<msgpack::sbuffer> &pk, const ErrorData &error) {
 	pk.pack(error.RawMessage());
 }
 
-ErrorData ErrorOf(const msgpack::object &header) {
-	if (!HasKey(header, "exception_type")) {
-		return ErrorData();
-	}
-	return ErrorData(Exception::StringToExceptionType(GetStr(header, "exception_type")),
-	                 GetStr(header, "exception_message"));
-}
-
 std::string PackStreamEnd(int64_t ns, uint32_t link, idx_t stream, optional_ptr<const ErrorData> error) {
 	msgpack::sbuffer sb;
 	msgpack::packer<msgpack::sbuffer> pk(&sb);
@@ -103,6 +95,14 @@ struct Inbound {
 };
 
 } // namespace
+
+ErrorData ErrorOf(const msgpack::object &header) {
+	if (!HasKey(header, "exception_type")) {
+		return ErrorData();
+	}
+	return ErrorData(Exception::StringToExceptionType(GetStr(header, "exception_type")),
+	                 GetStr(header, "exception_message"));
+}
 
 bool IsLinkFrame(FrameType type) {
 	switch (type) {

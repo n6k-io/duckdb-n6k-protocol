@@ -30,6 +30,8 @@ constexpr size_t N6K_LINK_MAX_STREAMS = size_t(1) << 20;
 bool IsLinkFrame(FrameType type);
 std::string PackLinkFrame(FrameType type, int64_t ns, uint32_t link);
 std::string PackLinkEnd(int64_t ns, uint32_t link, optional_ptr<const ErrorData> error);
+// The error a LINK_END or STREAM_END header carries; unset without one.
+ErrorData ErrorOf(const msgpack::object &header);
 
 struct N6kLinkSlot;
 
