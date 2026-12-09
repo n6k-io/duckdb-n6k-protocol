@@ -1,22 +1,44 @@
 {
   "name": "@n6k.io/db",
-  "version": "0.13.9",
+  "version": "0.14.0",
   "description": "DuckDB-wasm driver for the n6k extension",
   "license": "MIT",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./wasm-dir": "./src/wasm-dir.ts",
-    "./node": "./src/node.ts",
-    "./native/*": "./src/native/*.ts",
-    "./native-wasm-adapter/*": "./src/native-wasm-adapter/*.ts",
-    "./copy-wasm-extensions": "./src/copy-wasm-extensions.ts"
-  },
-  "bin": {
-    "copy-wasm-extensions": "./src/copy-wasm-extensions.ts"
+    ".": {
+      "bun": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./wasm-dir": {
+      "bun": "./src/wasm-dir.ts",
+      "types": "./dist/wasm-dir.d.ts",
+      "default": "./dist/wasm-dir.js"
+    },
+    "./node": {
+      "bun": "./src/node.ts",
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./native/*": {
+      "bun": "./src/native/*.ts",
+      "types": "./dist/native/*.d.ts",
+      "default": "./dist/native/*.js"
+    },
+    "./native-wasm-adapter/*": {
+      "bun": "./src/native-wasm-adapter/*.ts",
+      "types": "./dist/native-wasm-adapter/*.d.ts",
+      "default": "./dist/native-wasm-adapter/*.js"
+    },
+    "./copy-wasm-extensions": {
+      "bun": "./src/copy-wasm-extensions.ts",
+      "types": "./dist/copy-wasm-extensions.d.ts",
+      "default": "./dist/copy-wasm-extensions.js"
+    }
   },
   "files": [
     "src/",
+    "dist/",
     "wasm/"
   ],
   "repository": {
@@ -36,6 +58,8 @@
   },
   "scripts": {
     "lint": "eslint src/",
+    "build": "bun --bun tsdown",
+    "lint:pkg": "publint && attw --pack --profile esm-only",
     "test": "N6K_REAL_HOME=\"$HOME\" HOME=\"$(mktemp -d)\" N6K_ISO_HOME=1 bun test",
     "integration-tests": "bash scripts/integration-tests.sh",
     "typecheck": "tsc",
@@ -43,7 +67,8 @@
     "fmt:check": "prettier --check src/",
     "profile": "bun scripts/profile.ts",
     "check": "bun fmt --log-level warn && bun lint --fix && bun typecheck",
-    "ci": "bun run fmt:check && bun run lint && bun run typecheck && BACKEND=skip TEST_SERVER=skip bun run test"
+    "ci": "bun run fmt:check && bun run lint && bun run typecheck && BACKEND=skip TEST_SERVER=skip bun run test",
+    "prepack": "bun run build"
   },
   "peerDependencies": {
     "@duckdb/duckdb-wasm": "1.33.1-dev114.0",
@@ -56,6 +81,7 @@
     }
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
     "@duckdb/duckdb-wasm": "1.33.1-dev114.0",
     "@duckdb/node-api": "2.0.0-r.1",
     "@eslint/js": "^10.0.1",
@@ -65,6 +91,8 @@
     "globals": "^17.4.0",
     "playwright-core": "1.60.0",
     "prettier": "^3.8.1",
+    "publint": "^0.3.25",
+    "tsdown": "^0.23.9",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.57.0"
   },
