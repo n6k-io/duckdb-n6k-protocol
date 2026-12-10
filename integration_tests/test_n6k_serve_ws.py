@@ -176,10 +176,28 @@ def test_authenticate_reject_sends_hello_err_and_close_code() -> None:
         async with websockets.connect(served.url()) as ws:
             ack = await hello(ws)
             assert ack["t"] == FT_HELLO_ERR, ack
+            assert ack["exception_type"] == "PermissionException"
             assert "not you" in ack["exception_message"]
             return await _wait_closed(ws)
 
     assert asyncio.run(asyncio.wait_for(client(), TIMEOUT)) == 4403
+    served.finish()
+
+
+def test_authenticate_bad_result_is_an_internal_error_not_a_permission_error() -> None:
+    con = _server_con()
+    _register_auth(con, "auth_garbage", lambda session_id, token, caps, request: "not json")
+    served = WsServed(con, "'db', authenticate => 'auth_garbage'")
+
+    async def client() -> int:
+        async with websockets.connect(served.url()) as ws:
+            ack = await hello(ws)
+            assert ack["t"] == FT_HELLO_ERR, ack
+            assert ack["exception_type"] == "InvalidInputException"
+            assert ack["exception_message"] == "internal error"
+            return await _wait_closed(ws)
+
+    assert asyncio.run(asyncio.wait_for(client(), TIMEOUT)) == 1011
     served.finish()
 
 

@@ -512,21 +512,28 @@ describeCoi("registerWebsocket [browser coi]", () => {
   test(
     "a bad token on /auth rejects registerWebsocket",
     async () => {
-      const message = await h.page.evaluate(async (cat: string) => {
+      const refused = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(
           `${t.wsUrl.replace(/\/ws$/, "/auth/ws")}?catalog=${cat}`,
         );
         try {
           await t.registerWebsocket(ws, "wrong-token");
-          return "resolved";
+          return { message: "resolved", name: "", exceptionType: "" };
         } catch (error) {
-          return String(error);
+          const e = error as Error & { exceptionType?: string };
+          return {
+            message: String(e),
+            name: e.name,
+            exceptionType: String(e.exceptionType),
+          };
         } finally {
           ws.close();
         }
       }, name("wsbad"));
-      expect(message).toContain("unauthorized");
+      expect(refused.message).toContain("unauthorized");
+      expect(refused.name).toBe("HelloRefusedError");
+      expect(refused.exceptionType).toBe("PermissionException");
     },
     TIMEOUT,
   );

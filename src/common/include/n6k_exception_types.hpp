@@ -31,6 +31,9 @@ namespace n6k {
 // "IOException", which is what a client would infer from them anyway.
 const char *WireExceptionName(ExceptionType type);
 
+// Inverse of WireExceptionName; an unknown or empty name is IO.
+ExceptionType ExceptionTypeFromWireName(const std::string &name);
+
 bool IsRetriableExceptionType(ExceptionType type);
 
 // The message prefix DuckDB puts in front of this type's raw message

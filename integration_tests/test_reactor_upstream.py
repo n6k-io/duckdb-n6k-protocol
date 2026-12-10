@@ -482,7 +482,22 @@ def test_hello_err_is_raised_with_its_message(con: duckdb.DuckDBPyConnection) ->
 
     scripted.run(script)
     try:
-        with pytest.raises(duckdb.IOException, match="bad token"):
+        with pytest.raises(duckdb.InvalidInputException, match="bad token"):
+            _hello(con, scripted.link.fileno())
+    finally:
+        scripted.close()
+
+
+def test_hello_err_permission_is_raised_as_permission_exception(con: duckdb.DuckDBPyConnection) -> None:
+    scripted = _ScriptedUpstream()
+
+    def script(peer: _Peer) -> None:
+        peer.recv()
+        peer.send({"t": FT_HELLO_ERR, "exception_type": "PermissionException", "exception_message": "sign-in required"})
+
+    scripted.run(script)
+    try:
+        with pytest.raises(duckdb.PermissionException, match="sign-in required"):
             _hello(con, scripted.link.fileno())
     finally:
         scripted.close()

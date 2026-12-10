@@ -1,5 +1,6 @@
 #include "connection_hub.hpp"
 
+#include "n6k_exception_types.hpp"
 #include "n6k_external_access.hpp"
 #include "n6k_host_callback.hpp"
 #include "n6k_msgpack.hpp"
@@ -251,6 +252,7 @@ void ConnectionHub::EnsureConnected(const AbortCheck &should_abort) {
 		hello_arrived_ = false;
 		protocol_version_ = 0;
 		hello_error_.clear();
+		hello_error_type_.clear();
 		hello_pending_beats_ = 0;
 		hello_pending_message_.clear();
 	}
@@ -401,12 +403,12 @@ void ConnectionHub::AwaitHello(uint64_t gen, const AbortCheck &should_abort) {
 	wait_for([&] { return hello_arrived_; });
 
 	std::lock_guard<std::mutex> lk(mu_);
-	if (!hello_error_.empty()) {
-		auto message = hello_error_;
+	if (!hello_error_.empty() || !hello_error_type_.empty()) {
+		auto message = "n6k: " + opts_.endpoint + ": " + hello_error_;
 		if (hello_pending_beats_ > 0) {
 			message += " (handshake was pending: " + hello_pending_message_ + ")";
 		}
-		throw IOException("n6k: %s: %s", opts_.endpoint, message);
+		throw Exception(ExceptionTypeFromWireName(hello_error_type_), message);
 	}
 	if (protocol_version_ != N6K_PROTOCOL_VERSION) {
 		throw IOException("n6k: %s: server protocol_version=%d, expected %d", opts_.endpoint, protocol_version_,
@@ -499,9 +501,8 @@ void ConnectionHub::OnMessage(uint64_t gen, const std::string &bytes, bool binar
 					hello_pending_beats_++;
 					hello_pending_message_ = GetStr(oh.get(), "message");
 				} else {
-					const auto etype = GetStr(oh.get(), "exception_type");
-					const auto emsg = GetStr(oh.get(), "exception_message");
-					hello_error_ = etype.empty() ? emsg : etype + ": " + emsg;
+					hello_error_type_ = GetStr(oh.get(), "exception_type");
+					hello_error_ = GetStr(oh.get(), "exception_message");
 					hello_arrived_ = true;
 				}
 				lk.unlock();
