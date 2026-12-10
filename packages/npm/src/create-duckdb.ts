@@ -1,4 +1,4 @@
-import * as duckdb from "@duckdb/duckdb-wasm";
+import type * as duckdb from "@duckdb/duckdb-wasm";
 import {
   openN6kControl,
   type N6kControl,
@@ -28,8 +28,10 @@ export type CreateDuckDBOptions = {
 // never return the threaded bundle, the only one that can load the extension
 // (npm_db_wasm in the Makefile). The dist base is derived from the base URL to
 // stay version-agnostic.
-function jsDelivrBundlesWithThreads(): duckdb.DuckDBBundles {
-  const bundles = duckdb.getJsDelivrBundles();
+function jsDelivrBundlesWithThreads(
+  duckdbWasm: typeof duckdb,
+): duckdb.DuckDBBundles {
+  const bundles = duckdbWasm.getJsDelivrBundles();
   const distBase = bundles.base.mainModule.replace(/duckdb-base\.wasm$/, "");
   return {
     ...bundles,
@@ -68,6 +70,7 @@ export type DuckDBInstance = {
 export async function createDuckDB(
   opts: CreateDuckDBOptions = {},
 ): Promise<DuckDBInstance> {
+  const duckdbWasm = await import("@duckdb/duckdb-wasm");
   const id = nextInstanceId++;
   const sinceBoot = stopwatch();
   log.debug(
@@ -76,7 +79,8 @@ export async function createDuckDB(
   );
 
   const bundle =
-    opts.bundle ?? (await duckdb.selectBundle(jsDelivrBundlesWithThreads()));
+    opts.bundle ??
+    (await duckdbWasm.selectBundle(jsDelivrBundlesWithThreads(duckdbWasm)));
   log.debug(`#${id} bundle selected (${sinceBoot()}):`, {
     mainModule: bundle.mainModule,
     mainWorker: bundle.mainWorker,
@@ -113,7 +117,7 @@ export async function createDuckDB(
   const duckdbLogger: duckdb.Logger = {
     log: (entry) => log.debug("duckdb", entry),
   };
-  const db = new duckdb.AsyncDuckDB(duckdbLogger, worker);
+  const db = new duckdbWasm.AsyncDuckDB(duckdbLogger, worker);
 
   let disposed: Promise<void> | undefined;
   const dispose = () => {
@@ -154,7 +158,7 @@ export async function createDuckDB(
       maximumThreads,
     });
     await db.open({
-      accessMode: duckdb.DuckDBAccessMode.READ_WRITE,
+      accessMode: duckdbWasm.DuckDBAccessMode.READ_WRITE,
       allowUnsignedExtensions: true,
       maximumThreads,
     });
