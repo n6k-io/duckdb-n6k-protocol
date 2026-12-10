@@ -158,7 +158,7 @@ def test_n6k_connect_with_a_bad_token_raises():
     c = _connect()
     py_sock, ext_sock, ws, t_in = _open_pumped(AUTH_WS_URL)
     try:
-        with pytest.raises(duckdb.Error, match="unauthorized"):
+        with pytest.raises(duckdb.PermissionException, match="unauthorized"):
             _n6k_connect(c, ext_sock.fileno(), "wrong-token")
         assert c.execute("SELECT count(*) FROM n6k_connections()").fetchone()[0] == 0
         # ext_sock is still open here, so this EOF can only come from the extension's shutdown.

@@ -35,7 +35,10 @@ export type N6kControlOptions = {
 };
 
 export class HelloRefusedError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly exceptionType: string,
+  ) {
     super(message);
     this.name = "HelloRefusedError";
   }
@@ -535,6 +538,7 @@ export async function openN6kControl(
           finish(
             new HelloRefusedError(
               `n6k: ${String(header.exception_message ?? "FT_HELLO refused")}`,
+              String(header.exception_type ?? ""),
             ),
           );
         } else if (header.protocol_version === N6K_PROTOCOL_VERSION) {

@@ -97,6 +97,15 @@ const char *WireExceptionName(ExceptionType type) {
 	return "IOException";
 }
 
+ExceptionType ExceptionTypeFromWireName(const std::string &name) {
+	for (auto &entry : WIRE_EXCEPTION_MAP) {
+		if (name == entry.wire_name) {
+			return entry.type;
+		}
+	}
+	return ExceptionType::IO;
+}
+
 bool IsRetriableExceptionType(ExceptionType type) {
 	// A write-write conflict under DuckDB's optimistic concurrency: nothing is wrong,
 	// the client may simply re-issue.

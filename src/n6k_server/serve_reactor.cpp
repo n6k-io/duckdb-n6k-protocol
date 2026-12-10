@@ -2247,8 +2247,8 @@ static Value VarcharList(const std::vector<std::string> &items) {
 	return Value::LIST(LogicalType::VARCHAR, std::move(values));
 }
 
-void ServeReactor::Reject(const std::string &reason, int code) {
-	SendFrame(PackHelloErr("InvalidInputException", reason));
+void ServeReactor::Reject(const char *exception_type, const std::string &reason, int code) {
+	SendFrame(PackHelloErr(exception_type, reason));
 	Close(code, reason);
 }
 
@@ -2339,26 +2339,26 @@ bool ServeReactor::Authenticate(const HelloRequest &hello) {
 		        .count();
 		if (!error.empty()) {
 			DUCKDB_LOG_WARNING(context_, "n6k_server: authenticate failed: %s", error);
-			Reject(INTERNAL_ERROR, INTERNAL_ERROR_CLOSE_CODE);
+			Reject("InvalidInputException", INTERNAL_ERROR, INTERNAL_ERROR_CLOSE_CODE);
 			return false;
 		}
 		try {
 			result = ParseAuthResult(json);
 		} catch (const std::exception &e) {
 			DUCKDB_LOG_WARNING(context_, "%s", ErrorData(e).Message());
-			Reject(INTERNAL_ERROR, INTERNAL_ERROR_CLOSE_CODE);
+			Reject("InvalidInputException", INTERNAL_ERROR, INTERNAL_ERROR_CLOSE_CODE);
 			return false;
 		}
 	}
 	if (result.reject) {
-		Reject(result.reason, result.code);
+		Reject("PermissionException", result.reason, result.code);
 		return false;
 	}
 	try {
 		ApplyAuthResult(result);
 	} catch (const std::exception &e) {
 		DUCKDB_LOG_WARNING(context_, "%s", ErrorData(e).Message());
-		Reject(INTERNAL_ERROR, INTERNAL_ERROR_CLOSE_CODE);
+		Reject("InvalidInputException", INTERNAL_ERROR, INTERNAL_ERROR_CLOSE_CODE);
 		return false;
 	}
 	app_caps_ = result.app_capabilities;

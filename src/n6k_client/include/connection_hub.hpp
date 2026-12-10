@@ -198,6 +198,7 @@ private:
 	bool hello_arrived_ = false;
 	int protocol_version_ = 0;
 	std::string hello_error_;
+	std::string hello_error_type_;
 	uint64_t hello_pending_beats_ = 0;
 	std::string hello_pending_message_;
 	std::vector<std::string> capabilities_;

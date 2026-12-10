@@ -1,4 +1,5 @@
 #include "n6k_fd_hello.hpp"
+#include "n6k_exception_types.hpp"
 
 #if !defined(_WIN32)
 
@@ -152,13 +153,11 @@ std::vector<std::string> HelloOnFd(ClientContext &context, int fd, const std::st
 	const msgpack::object &h = oh.get();
 	const auto type = static_cast<FrameType>(GetInt(h, "t", -1));
 	if (type == FrameType::HELLO_ERR) {
-		const auto etype = GetStr(h, "exception_type");
-		const auto emsg = GetStr(h, "exception_message");
-		auto message = etype.empty() ? emsg : etype + ": " + emsg;
+		auto message = std::string(fn_name) + ": " + GetStr(h, "exception_message");
 		if (pending) {
 			message += " (handshake was pending: " + pending_message + ")";
 		}
-		throw IOException("%s: %s", fn_name, message);
+		throw Exception(ExceptionTypeFromWireName(GetStr(h, "exception_type")), message);
 	}
 	if (type != FrameType::HELLO_ACK) {
 		throw IOException("%s: expected FT_HELLO_ACK, got frame type %d", fn_name, static_cast<int>(type));

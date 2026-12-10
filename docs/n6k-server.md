@@ -147,13 +147,13 @@ a served connection of its own, from its own threads, with the session id first:
 {"catalogs": ["a"], "pending": {"b": "warming"}, "lazy": {"c": null}, "app_capabilities": ["jsonrpc"]}
 ```
 
-Any `reject` key rejects: it sends `HELLO_ERR {reason}` (an empty or non-string reason is
+Any `reject` key rejects: it sends `HELLO_ERR {PermissionException, reason}` (an empty or non-string reason is
 `"unauthorized"`) and closes the WebSocket with `code` (default: `AuthResult::code`,
 `src/n6k_server/include/host_callbacks.hpp`; a non-integer `code` also gets it, and `code` is
 not range-checked). An `authenticate` that raises or returns NULL, malformed JSON, a
 non-object root, a `pending` or `lazy` that is neither an object nor null, a
 `catalogs` or `app_capabilities` that is not an array of strings, an unknown app capability, a name given twice, an unattached catalog, or lazy catalogs
-without `resolve` send `HELLO_ERR "internal error"` and close with 1011. `"catalogs"` replaces the serve's own list. `request` is
+without `resolve` send `HELLO_ERR {InvalidInputException, "internal error"}` and close with 1011. `"catalogs"` replaces the serve's own list. `request` is
 `{"uri", "headers"}` from the upgrade on `n6k_serve_http` / `n6k_serve_ws`, and the
 host's `request =>` (or NULL) on `n6k_serve_fd`. While `authenticate` runs, the client
 gets `FT_HELLO_PENDING {hello_pending_message}` after `hello_pending_first_ms`

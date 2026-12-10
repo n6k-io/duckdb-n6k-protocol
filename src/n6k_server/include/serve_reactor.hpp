@@ -441,7 +441,7 @@ private:
 	// every open_pending_interval_ms while it does, then HELLO_ACK, or HELLO_ERR and Close and false.
 	bool Authenticate(const HelloRequest &hello);
 	void ApplyAuthResult(const AuthResult &result);
-	void Reject(const std::string &reason, int code);
+	void Reject(const char *exception_type, const std::string &reason, int code);
 	void SetLazyCatalogs(const std::vector<std::pair<std::string, int64_t>> &names);
 	void TextWorkerLoop();
 
