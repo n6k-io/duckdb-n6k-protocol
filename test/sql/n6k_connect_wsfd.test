@@ -1,0 +1,32 @@
+# name: test/sql/n6k_connect_wsfd.test
+# description: binder contract for n6k_connect wsFd arguments
+# group: [sql]
+
+require n6k_client
+
+require notwindows
+
+statement error
+SELECT * FROM n6k_connect(wsFd => 7, token => NULL);
+----
+token must not be NULL
+
+statement error
+SELECT * FROM n6k_connect(wsFd => 7);
+----
+requires token or scope
+
+statement error
+SELECT * FROM n6k_connect(wsFd => 7, scope => '');
+----
+requires token or scope
+
+statement error
+SELECT * FROM n6k_connect(wsFd => 7, scope => NULL);
+----
+scope must not be NULL
+
+statement error
+SELECT * FROM n6k_connect(wsFd => 7, token => 'x', on_text => '');
+----
+on_text must name a scalar function
