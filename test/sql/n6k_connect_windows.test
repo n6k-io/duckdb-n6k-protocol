@@ -1,0 +1,12 @@
+# name: test/sql/n6k_connect_windows.test
+# description: n6k_connect rejects wsFd on Windows
+# group: [sql]
+
+require n6k_client
+
+require windows
+
+statement error
+SELECT * FROM n6k_connect(wsFd => 7, token => 'x');
+----
+wsFd is not supported on Windows
