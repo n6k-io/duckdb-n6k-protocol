@@ -1804,6 +1804,26 @@ int ServeReactor::NotifyInvalidate(const std::string &catalog, const std::vector
 	return static_cast<int>(targets.size());
 }
 
+int ServeReactor::NotifyAttachedInvalidate(const std::string &catalog, const std::vector<std::string> &schemas) {
+	if (schemas.empty() || !attached_invalidations_.load()) {
+		return 0;
+	}
+	int64_t lowest = 0;
+	{
+		std::lock_guard<std::mutex> lk(push_mu_);
+		for (auto &entry : push_sessions_) {
+			if (lowest == 0 || entry.first < lowest) {
+				lowest = entry.first;
+			}
+		}
+	}
+	if (lowest == 0) {
+		return 0;
+	}
+	SendFrame(PackPushInvalidate(lowest, schemas, catalog));
+	return 1;
+}
+
 void ServeReactor::CloseSessionAndCancelItsRequests(int64_t ns) {
 	auto is_ns = [ns](const ParkedOpen &open) {
 		return open.ns == ns;
@@ -2092,6 +2112,18 @@ int BroadcastInvalidate(DatabaseInstance &db, const std::string &catalog, const 
 	return notified;
 }
 
+int BroadcastAttachedInvalidate(DatabaseInstance &db, const std::string &catalog,
+                                const std::vector<std::string> &schemas) {
+	std::lock_guard<std::mutex> lk(RegistryMutex());
+	int notified = 0;
+	for (auto &entry : RegistryEntries()) {
+		if (entry.first == &db) {
+			notified += entry.second->NotifyAttachedInvalidate(catalog, schemas);
+		}
+	}
+	return notified;
+}
+
 // Callers hold `lk` across their use of the result for the same reason as BroadcastInvalidate; no
 // ServeReactor method they call blocks on a socket or re-enters the registry. An unknown id throws at
 // once; a known one waits for its serve to register, or gives up when that serve ends first or after
@@ -2367,7 +2399,10 @@ bool ServeReactor::Authenticate(const HelloRequest &hello) {
 			accepts_text_ = true;
 		}
 	}
-	SendFrame(PackHelloAck(GrantedHelloCaps(hello.capabilities, app_caps_)));
+	const auto granted = GrantedHelloCaps(hello.capabilities, app_caps_);
+	attached_invalidations_.store(std::find(granted.begin(), granted.end(), CAP_ATTACHED_INVALIDATIONS) !=
+	                              granted.end());
+	SendFrame(PackHelloAck(granted));
 	return true;
 }
 

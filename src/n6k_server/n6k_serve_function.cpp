@@ -32,6 +32,7 @@ static constexpr const char *FN_NAME = "n6k_serve_socket";
 static constexpr const char *FD_FN_NAME = "n6k_serve_fd";
 static constexpr const char *CREATE_SESSION_FN_NAME = "n6k_serve_create_session";
 static constexpr const char *PUSH_FN_NAME = "n6k_serve_push_invalidate";
+static constexpr const char *PUSH_ATTACHED_FN_NAME = "n6k_serve_push_attached_invalidate";
 static constexpr const char *STATS_FN_NAME = "n6k_serve_stats";
 static constexpr const char *OPEN_READY_FN_NAME = "n6k_serve_open_ready";
 static constexpr const char *OPEN_FAILED_FN_NAME = "n6k_serve_open_failed";
@@ -119,6 +120,7 @@ struct N6kCreateSessionBindData : public TableFunctionData {
 struct N6kPushInvalidateBindData : public TableFunctionData {
 	string catalog;
 	vector<string> schemas;
+	bool attached = false;
 };
 
 } // namespace
@@ -766,28 +768,42 @@ void RegisterN6kServeFunction(ExtensionLoader &loader) {
 // Tells every client currently attached to `catalog` that those schemas changed, so the next lookup
 // refetches instead of serving a stale cache. The server never decides on its own that a catalog has
 // changed — the host says so.
-static unique_ptr<FunctionData> N6kPushInvalidateBind(ClientContext &context, TableFunctionBindInput &input,
-                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
-	n6k::ThrowIfServed(context, PUSH_FN_NAME);
+static unique_ptr<FunctionData> PushInvalidateBind(ClientContext &context, TableFunctionBindInput &input,
+                                                   vector<LogicalType> &return_types, vector<Identifier> &names,
+                                                   const char *fn_name, bool attached) {
+	n6k::ThrowIfServed(context, fn_name);
 	names = {"notified"};
 	return_types = {LogicalType::BIGINT};
 
 	if (input.inputs.empty() || input.inputs[0].IsNull()) {
-		throw BinderException("%s requires a catalog: CALL %s('mydata', 'main')", PUSH_FN_NAME, PUSH_FN_NAME);
+		throw BinderException("%s requires a catalog: CALL %s('mydata', 'main')", fn_name, fn_name);
 	}
 	auto result = make_uniq<N6kPushInvalidateBindData>();
 	result->catalog = input.inputs[0].GetValue<string>();
+	result->attached = attached;
 	for (idx_t i = 1; i < input.inputs.size(); i++) {
 		if (input.inputs[i].IsNull()) {
-			throw BinderException("%s: schema names must not be NULL", PUSH_FN_NAME);
+			throw BinderException("%s: schema names must not be NULL", fn_name);
 		}
 		result->schemas.push_back(input.inputs[i].GetValue<string>());
 	}
 	if (result->schemas.empty()) {
-		throw BinderException("%s requires at least one schema name: CALL %s('mydata', 'main')", PUSH_FN_NAME,
-		                      PUSH_FN_NAME);
+		throw BinderException("%s requires at least one schema name: CALL %s('mydata', 'main')", fn_name, fn_name);
 	}
 	return std::move(result);
+}
+
+static unique_ptr<FunctionData> N6kPushInvalidateBind(ClientContext &context, TableFunctionBindInput &input,
+                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
+	return PushInvalidateBind(context, input, return_types, names, PUSH_FN_NAME, false);
+}
+
+// The n6k client calls this when an upstream invalidates a catalog this database ATTACHed, so served sockets that
+// asked for CAP_ATTACHED_INVALIDATIONS hear about it.
+static unique_ptr<FunctionData> N6kPushAttachedInvalidateBind(ClientContext &context, TableFunctionBindInput &input,
+                                                              vector<LogicalType> &return_types,
+                                                              vector<Identifier> &names) {
+	return PushInvalidateBind(context, input, return_types, names, PUSH_ATTACHED_FN_NAME, true);
 }
 
 static void N6kPushInvalidateScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
@@ -798,7 +814,8 @@ static void N6kPushInvalidateScan(ClientContext &context, TableFunctionInput &da
 		return;
 	}
 	auto &db = DatabaseInstance::GetDatabase(context);
-	const int notified = n6k::BroadcastInvalidate(db, bind_data.catalog, bind_data.schemas);
+	const int notified = bind_data.attached ? n6k::BroadcastAttachedInvalidate(db, bind_data.catalog, bind_data.schemas)
+	                                        : n6k::BroadcastInvalidate(db, bind_data.catalog, bind_data.schemas);
 
 	output.data[0].SetValue(0, Value::BIGINT(notified));
 	state.done = true;
@@ -840,6 +857,12 @@ void RegisterN6kServePushInvalidateFunction(ExtensionLoader &loader) {
 	func.GetSignature().AddArgs("args", LogicalType::VARCHAR);
 	CreateTableFunctionInfo info(std::move(func));
 	loader.RegisterFunction(std::move(info));
+
+	TableFunction attached(PUSH_ATTACHED_FN_NAME, {LogicalType::VARCHAR}, N6kPushInvalidateScan,
+	                       N6kPushAttachedInvalidateBind, N6kServeInitGlobal);
+	attached.GetSignature().AddArgs("args", LogicalType::VARCHAR);
+	CreateTableFunctionInfo attached_info(std::move(attached));
+	loader.RegisterFunction(std::move(attached_info));
 }
 
 void RegisterN6kServeFdFunction(ExtensionLoader &loader) {

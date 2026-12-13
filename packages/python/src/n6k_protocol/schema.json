@@ -476,6 +476,9 @@
             "type": "string"
           }
         },
+        "catalog": {
+          "type": "string"
+        },
         "ns": {
           "type": "integer"
         }

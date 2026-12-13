@@ -65,7 +65,9 @@ def render_ts() -> str:
     lines.append(f'export const CAP_HAS_FUNCTION = "{P.CAP_HAS_FUNCTION}";')
     lines.append(f'export const CAP_SCHEMA_DDL = "{P.CAP_SCHEMA_DDL}";')
     lines.append(f'export const CAP_RPC_SIGNATURES = "{P.CAP_RPC_SIGNATURES}";')
+    lines.append(f'export const CAP_ATTACHED_INVALIDATIONS = "{P.CAP_ATTACHED_INVALIDATIONS}";')
     lines.append(f"export const HELLO_CAPS: readonly string[] = {json.dumps(list(P.HELLO_CAPS))};")
+    lines.append(f"export const OPT_IN_HELLO_CAPS: readonly string[] = {json.dumps(list(P.OPT_IN_HELLO_CAPS))};")
     lines.append(f"export const APP_HELLO_CAPS: readonly string[] = {json.dumps(list(P.APP_HELLO_CAPS))};")
     lines.append(f"export const OPEN_CAPS: readonly string[] = {json.dumps(list(P.OPEN_CAPS))};")
     lines.append("")
@@ -123,7 +125,13 @@ def render_hpp() -> str:
     lines.append(f'constexpr const char *CAP_HAS_FUNCTION = "{P.CAP_HAS_FUNCTION}";')
     lines.append(f'constexpr const char *CAP_SCHEMA_DDL = "{P.CAP_SCHEMA_DDL}";')
     lines.append(f'constexpr const char *CAP_RPC_SIGNATURES = "{P.CAP_RPC_SIGNATURES}";')
-    for name, caps in (("HELLO_CAPS", P.HELLO_CAPS), ("APP_HELLO_CAPS", P.APP_HELLO_CAPS), ("OPEN_CAPS", P.OPEN_CAPS)):
+    lines.append(f'constexpr const char *CAP_ATTACHED_INVALIDATIONS = "{P.CAP_ATTACHED_INVALIDATIONS}";')
+    for name, caps in (
+        ("HELLO_CAPS", P.HELLO_CAPS),
+        ("OPT_IN_HELLO_CAPS", P.OPT_IN_HELLO_CAPS),
+        ("APP_HELLO_CAPS", P.APP_HELLO_CAPS),
+        ("OPEN_CAPS", P.OPEN_CAPS),
+    ):
         items = ", ".join(json.dumps(c) for c in caps)
         lines.append(f"constexpr std::array<const char *, {len(caps)}> {name} = {{{{{items}}}}};")
     lines.append("")

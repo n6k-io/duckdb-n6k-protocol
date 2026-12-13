@@ -47,7 +47,16 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Optio
 import duckdb
 from fastapi import APIRouter, FastAPI, WebSocket, WebSocketDisconnect
 
-from n6k_server.pump import Authenticate, OnClose, OnServe, OnText, Resolve, TextApp, WsReject, serve_and_close_connection
+from n6k_server.pump import (
+    Authenticate,
+    OnClose,
+    OnServe,
+    OnText,
+    Resolve,
+    TextApp,
+    WsReject,
+    serve_and_close_connection,
+)
 from n6k_server.jsonrpc import JsonRpc, JsonRpcApp
 
 if TYPE_CHECKING:

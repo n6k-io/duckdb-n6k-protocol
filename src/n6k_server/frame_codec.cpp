@@ -51,6 +51,9 @@ void PackCapabilities(msgpack::packer<msgpack::sbuffer> &pk, const std::vector<s
 std::vector<std::string> GrantedHelloCaps(const std::vector<std::string> &offered,
                                           const std::vector<std::string> &app_caps) {
 	auto caps = IntersectCaps(offered, HELLO_CAPS);
+	for (auto &cap : IntersectCaps(offered, OPT_IN_HELLO_CAPS)) {
+		caps.push_back(cap);
+	}
 	auto withheld = [&](const std::string &cap) {
 		return !IntersectCaps(std::vector<std::string> {cap}, APP_HELLO_CAPS).empty() &&
 		       std::find(app_caps.begin(), app_caps.end(), cap) == app_caps.end();
@@ -179,14 +182,18 @@ std::string PackPing(uint32_t ping_id) {
 	return PackedHeader(sb);
 }
 
-std::string PackPushInvalidate(int64_t ns, const std::vector<std::string> &schemas) {
+std::string PackPushInvalidate(int64_t ns, const std::vector<std::string> &schemas, const std::string &catalog) {
 	msgpack::sbuffer sb;
 	msgpack::packer<msgpack::sbuffer> pk(&sb);
-	pk.pack_map(3 + NsKeyCount(ns));
+	pk.pack_map(3 + NsKeyCount(ns) + (catalog.empty() ? 0 : 1));
 	PackString(pk, "t");
 	pk.pack(static_cast<int>(FrameType::PUSH));
 	PackString(pk, "op");
 	pk.pack(static_cast<int>(OP_CATALOG_INVALIDATED));
+	if (!catalog.empty()) {
+		PackString(pk, "catalog");
+		pk.pack(catalog);
+	}
 	PackString(pk, "schemas");
 	pk.pack_array(static_cast<uint32_t>(schemas.size()));
 	for (auto &s : schemas) {

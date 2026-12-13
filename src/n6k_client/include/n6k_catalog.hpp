@@ -60,6 +60,12 @@ public:
 	N6kSource &Source();
 
 private:
+#ifndef WASM_LOADABLE_EXTENSIONS
+	// Re-pushes to this database's served sockets that asked for CAP_ATTACHED_INVALIDATIONS. Through SQL, as
+	// n6k_server is a separate extension; a database that has not loaded it has no served sockets.
+	void ForwardToServedSockets(const std::vector<std::string> &schema_names);
+#endif
+
 	CrossingAttach attach;
 	mutex schemas_lock;
 	case_insensitive_map_t<unique_ptr<N6kSchemaEntry>> schemas;
