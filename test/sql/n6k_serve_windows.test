@@ -1,0 +1,42 @@
+# name: test/sql/n6k_serve_windows.test
+# description: Unix-socket serve functions are rejected on Windows
+# group: [sql]
+
+require n6k_server
+
+require windows
+
+statement error
+CALL n6k_serve_socket('memory', listen => 'x.sock');
+----
+is not supported on Windows
+
+statement error
+CALL n6k_serve_fd('00000000-0000-4000-8000-000000000007'::UUID, 'memory');
+----
+is not supported on Windows
+
+statement error
+SELECT * FROM n6k_upstream_hello(7, 'x');
+----
+is not supported on Windows
+
+statement error
+SELECT * FROM n6k_serve_add_upstream('00000000-0000-4000-8000-000000000007'::UUID, 7, ['memory']);
+----
+is not supported on Windows
+
+statement error
+SELECT * FROM n6k_serve_set_upstream_rank('00000000-0000-4000-8000-000000000007'::UUID, 7, 1);
+----
+is not supported on Windows
+
+statement error
+SELECT * FROM n6k_serve_remove_upstream('00000000-0000-4000-8000-000000000007'::UUID, 7);
+----
+is not supported on Windows
+
+statement error
+SELECT * FROM n6k_serve_upstream_status('00000000-0000-4000-8000-000000000007'::UUID, 7);
+----
+is not supported on Windows

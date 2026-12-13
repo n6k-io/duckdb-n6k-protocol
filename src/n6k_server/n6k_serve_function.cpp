@@ -128,6 +128,12 @@ static void N6kServeReturnSchema(vector<LogicalType> &return_types, vector<Ident
 	return_types = {LogicalType::BOOLEAN, LogicalType::BIGINT, LogicalType::VARCHAR};
 }
 
+static void ThrowIfWindows(const char *fn_name) {
+#ifdef _WIN32
+	throw NotImplementedException("%s is not supported on Windows", fn_name);
+#endif
+}
+
 static int BindFdArgument(const TableFunctionBindInput &input, const char *fn_name) {
 	if (input.inputs.empty() || input.inputs[0].IsNull()) {
 		throw BinderException("%s requires a file descriptor: CALL %s(7)", fn_name, fn_name);
@@ -149,6 +155,7 @@ static hugeint_t BindSessionIdArgument(const TableFunctionBindInput &input, cons
 static unique_ptr<FunctionData> N6kServeBind(ClientContext &context, TableFunctionBindInput &input,
                                              vector<LogicalType> &return_types, vector<Identifier> &names) {
 	N6kServeReturnSchema(return_types, names);
+	ThrowIfWindows(FN_NAME);
 	n6k::ThrowIfServed(context, FN_NAME);
 
 	auto catalogs = n6k::ResolveServedCatalogs(context, input.inputs, 0, FN_NAME);
@@ -183,6 +190,7 @@ static unique_ptr<FunctionData> N6kServeBind(ClientContext &context, TableFuncti
 static unique_ptr<FunctionData> N6kServeFdBind(ClientContext &context, TableFunctionBindInput &input,
                                                vector<LogicalType> &return_types, vector<Identifier> &names) {
 	N6kServeReturnSchema(return_types, names);
+	ThrowIfWindows(FD_FN_NAME);
 	n6k::ThrowIfServed(context, FD_FN_NAME);
 
 	auto result = make_uniq<N6kServeBindData>();
@@ -347,6 +355,7 @@ static unique_ptr<FunctionData> N6kUpstreamHelloBind(ClientContext &context, Tab
                                                      vector<LogicalType> &return_types, vector<Identifier> &names) {
 	names = {"catalogs", "capabilities"};
 	return_types = {LogicalType::LIST(LogicalType::VARCHAR), LogicalType::LIST(LogicalType::VARCHAR)};
+	ThrowIfWindows(UPSTREAM_HELLO_FN_NAME);
 	n6k::ThrowIfServed(context, UPSTREAM_HELLO_FN_NAME);
 	auto result = make_uniq<N6kUpstreamHelloBindData>();
 	result->fd = BindFdArgument(input, UPSTREAM_HELLO_FN_NAME);
@@ -366,6 +375,9 @@ static vector<Value> VarcharValues(const std::vector<std::string> &items) {
 
 // The HELLO, then CATALOG_LIST: HELLO_ACK names no catalogs. The upstream may PING once it has acked.
 static void N6kUpstreamHelloScan(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+#ifdef _WIN32
+	throw NotImplementedException("%s is not supported on Windows", UPSTREAM_HELLO_FN_NAME);
+#else
 	auto &bind_data = data_p.bind_data->Cast<N6kUpstreamHelloBindData>();
 	auto &state = data_p.global_state->Cast<N6kServeState>();
 	if (state.done) {
@@ -406,6 +418,7 @@ static void N6kUpstreamHelloScan(ClientContext &context, TableFunctionInput &dat
 	output.data[1].SetValue(0, Value::LIST(LogicalType::VARCHAR, VarcharValues(capabilities)));
 	state.done = true;
 	output.SetChildCardinality(1);
+#endif
 }
 
 static unique_ptr<FunctionData> N6kUpstreamBind(ClientContext &context, TableFunctionBindInput &input,
@@ -426,6 +439,7 @@ static unique_ptr<FunctionData> N6kUpstreamBind(ClientContext &context, TableFun
 		return_types = {LogicalType::BOOLEAN, LogicalType::VARCHAR};
 		break;
 	}
+	ThrowIfWindows(fn_name);
 	// A served client reaching this through OP_EXEC could reroute another socket's sessions.
 	n6k::ThrowIfServed(context, fn_name);
 	auto result = make_uniq<N6kUpstreamBindData>();
