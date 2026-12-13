@@ -44,11 +44,14 @@ function jsDelivrBundlesWithThreads(
 }
 
 // The extension loads only into the threaded (coi) bundle; selectBundle falls back to base without wasm threads or
-// SIMD, or when the page is not cross-origin isolated. An explicit bundle is the caller's choice, as in createDuckDB.
+// SIMD, or when the page is not cross-origin isolated.
 function isThreaded(bundle: duckdb.DuckDBBundle): boolean {
   return bundle.pthreadWorker != null;
 }
 
+// False without Worker. An explicit `bundle` is the caller's choice, as in createDuckDB: true without checking it.
+// Otherwise whether selectBundle picks the threaded bundle; rejects where selectBundle throws (no wasm exception
+// handling).
 export async function browserDuckDBSupported(
   bundle?: duckdb.DuckDBBundle,
 ): Promise<boolean> {

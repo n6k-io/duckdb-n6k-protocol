@@ -1,6 +1,6 @@
 import type { SocketToken } from "../sockets/sockets";
 
-// `url` is any form the extension's ATTACH accepts: n6k(s)://, http(s)://, ws(s)://.
+// `url` is any form parseN6kUrl accepts.
 export type Source = {
   alias: string;
   url: string;

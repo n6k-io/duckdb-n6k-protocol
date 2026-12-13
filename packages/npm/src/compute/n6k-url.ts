@@ -89,7 +89,8 @@ export function parseN6kUrl(url: string): N6kEndpoint {
   };
 }
 
-// The WebSocket the extension dials for an ATTACH of `url` (WsUrlFromBaseUrl, connection_hub.cpp).
+// The extension's WsUrlFromBaseUrl (connection_hub.cpp) applied to the parsed endpoint, so the host is lowercased and
+// the port canonical where the extension keeps `url`'s spelling.
 export function toWsUrl(url: string): string {
   const e = parseN6kUrl(url);
   const port = e.port === "" ? "" : `:${e.port}`;

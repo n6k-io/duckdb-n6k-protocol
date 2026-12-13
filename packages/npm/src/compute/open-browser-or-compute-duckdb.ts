@@ -101,7 +101,9 @@ export async function openWith(
   return (await supported()) ? openBrowser(opts) : openCompute(opts);
 }
 
-// In-browser DuckDB when the browser has the features for it, else the n6k compute server.
+// In-browser DuckDB when browserDuckDBSupported, else the n6k compute server. Rejects with TypeError when an alias is
+// repeated, a url does not parse, or two sources name the same server with different tokens. Rejects, without trying
+// the other path, when the chosen one fails to open or browserDuckDBSupported rejects.
 export function openBrowserOrComputeDuckDB(
   opts: OpenBrowserOrComputeOptions,
 ): Promise<OpenedDuckDB> {

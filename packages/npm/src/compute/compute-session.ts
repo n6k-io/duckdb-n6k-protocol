@@ -204,7 +204,7 @@ class Link {
     try {
       this.ws.close();
     } catch {
-      // Already closing.
+      // A standard WebSocket's no-argument close() never throws; an `opts.connect` socket need not be standard.
     }
   }
 

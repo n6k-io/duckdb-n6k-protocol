@@ -80,9 +80,9 @@ std::string PackPong(uint32_t req_id);
 std::string PackPing(uint32_t ping_id);
 
 // Unsolicited server->client notification: {t, op, ...body, [ns]} and NO `id`, since it answers no
-// request. `ns` routes it to the session whose catalog it concerns, so a client attached to several
-// catalogs over one socket invalidates only the right one.
-// A non-empty `catalog` names a catalog the server ATTACHed; only for a socket granted CAP_ATTACHED_INVALIDATIONS.
+// request. With an empty `catalog`, `ns` routes it to the session whose catalog it concerns, so a client attached
+// to several catalogs over one socket invalidates only the right one. A non-empty `catalog` is the
+// attached_invalidations push (docs/n6k-network-protocol.md, Capabilities); `ns` then only carries it.
 std::string PackPushInvalidate(int64_t ns, const std::vector<std::string> &schemas, const std::string &catalog = "");
 
 // Connection-scoped (no `ns`): the full catalog list after it changed on a live connection.

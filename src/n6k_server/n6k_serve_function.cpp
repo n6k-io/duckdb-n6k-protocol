@@ -765,9 +765,6 @@ void RegisterN6kServeFunction(ExtensionLoader &loader) {
 	loader.RegisterFunction(std::move(info));
 }
 
-// Tells every client currently attached to `catalog` that those schemas changed, so the next lookup
-// refetches instead of serving a stale cache. The server never decides on its own that a catalog has
-// changed — the host says so.
 static unique_ptr<FunctionData> PushInvalidateBind(ClientContext &context, TableFunctionBindInput &input,
                                                    vector<LogicalType> &return_types, vector<Identifier> &names,
                                                    const char *fn_name, bool attached) {
@@ -793,6 +790,9 @@ static unique_ptr<FunctionData> PushInvalidateBind(ClientContext &context, Table
 	return std::move(result);
 }
 
+// Tells every client currently attached to `catalog` that those schemas changed, so the next lookup
+// refetches instead of serving a stale cache. The server never decides on its own that a catalog has
+// changed — the host says so.
 static unique_ptr<FunctionData> N6kPushInvalidateBind(ClientContext &context, TableFunctionBindInput &input,
                                                       vector<LogicalType> &return_types, vector<Identifier> &names) {
 	return PushInvalidateBind(context, input, return_types, names, PUSH_FN_NAME, false);

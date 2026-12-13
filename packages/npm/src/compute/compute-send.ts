@@ -5,7 +5,8 @@ import { frameError, type ComputeSession } from "./compute-session";
 
 export type ComputeStream = StreamReader & {
   cancel(): Promise<void>;
-  // Settles once the request is over, however it ended.
+  // Settles when iteration ends (drained, thrown or returned) or cancel() is called; never for a stream nobody
+  // iterates.
   readonly finished: Promise<void>;
 };
 

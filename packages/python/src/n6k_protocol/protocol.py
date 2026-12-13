@@ -275,8 +275,7 @@ _FRAME_HEADERS: list[dict[str, Any]] = [
         "name": "PUSH_CATALOG_INVALIDATED",
         "t": FT_PUSH,
         "op": OP_CATALOG_INVALIDATED,
-        # `catalog`: sent only to a socket granted CAP_ATTACHED_INVALIDATIONS, naming a catalog the
-        # server ATTACHed rather than the session's own.
+        # `catalog`: see CAP_ATTACHED_INVALIDATIONS in docs/n6k-network-protocol.md.
         "fields": [("schemas", _ARRAY_OF_STR, False), ("catalog", "string", False)],
     },
     {

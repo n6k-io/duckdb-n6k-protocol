@@ -227,7 +227,7 @@ missing capability is fatal. Each name is defined at exactly one level.
 | `crossing` | connect | [Links](#links) are implemented. |
 | `jsonrpc` | connect | Text frames carry JSON-RPC 2.0 requests the socket owner answers ([Text frames](#text-frames)). |
 | `mcp` | connect | Text frames carry an MCP session (implies `jsonrpc`). |
-| `attached_invalidations` | connect | When a catalog the server ATTACHed is invalidated by its own upstream, the server pushes `CATALOG_INVALIDATED {catalog, schemas}` once per socket, on its lowest open `ns`. `catalog` is the server's ATTACH alias. |
+| `attached_invalidations` | connect | When a catalog the server ATTACHed is invalidated by its own upstream, the server pushes `CATALOG_INVALIDATED {catalog, schemas}` once per socket, on its lowest open `ns`. `catalog` is the server's ATTACH alias; the schemas are that catalog's, not the `ns` session's. |
 | `catalog_plans` | open | A plan on a link may name a table `[catalog, schema, table]`, for any catalog a session on this socket has open. |
 | `has_function` | open | `HAS_FUNCTION {name, args}` is implemented: `RESP_END {exists}` says whether the session's server has a scalar or aggregate function taking exactly those argument types, with no cast. A client without this capability treats every answer as no and keeps named function calls out of its plans. |
 | `schema_ddl` | open | `CREATE_SCHEMA` is implemented. A client without this capability refuses `CREATE SCHEMA`. |
@@ -257,7 +257,7 @@ op + op-specific keys, mirroring the REQ convention.
 
 | Op | Name | Header keys | Semantics |
 |----|------|-------------|-----------|
-| 12 | CATALOG_INVALIDATED | `{schemas: ["a", "b"], catalog?}` | Client should drop its cached table list for each named schema in this WebSocket's catalog and refetch on next access. Unknown schema names are ignored. With `catalog` (only to a socket granted `attached_invalidations`), the schemas belong to that catalog the server ATTACHed, not to the session's. |
+| 12 | CATALOG_INVALIDATED | `{schemas: ["a", "b"], catalog?}` | Client should drop its cached table list for each named schema in this WebSocket's catalog and refetch on next access. Unknown schema names are ignored. With `catalog`, see `attached_invalidations` in [Capabilities](#capabilities). |
 | 20 | CATALOGS_CHANGED | `{catalogs: [..]}` | Connection-scoped. The socket's listed catalog set changed; `catalogs` is the full set, as `CATALOG_LIST` returns. |
 
 Clients that don't recognise a PUSH op MUST ignore the frame (no error).
