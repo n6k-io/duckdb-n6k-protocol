@@ -225,7 +225,7 @@ struct ServedLink {
 	int64_t statements = 0;
 
 	std::mutex mu;
-	std::shared_ptr<FarRun> far;
+	std::shared_ptr<FarRun> far_run;
 	bool cancelled = false;
 	std::string cancel_reason;
 	RequestEnd::By cancelled_by = RequestEnd::By::SELF;
