@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { tokenSecretSql } from "../token-secret-sql";
 
+const name = (url: string) => tokenSecretSql(url, "t").split(" ")[4];
+
 describe("tokenSecretSql", () => {
   it("scopes the secret to the endpoint", () => {
     expect(tokenSecretSql("ws://h:1", "t")).toBe(
@@ -13,7 +15,6 @@ describe("tokenSecretSql", () => {
   });
 
   it("names equal endpoints alike and different ones apart", () => {
-    const name = (url: string) => tokenSecretSql(url, "t").split(" ")[4];
     expect(name("ws://h")).toBe(name("n6k://h:80"));
     expect(name("n6k://h:1")).not.toBe(name("n6k://h:2"));
   });

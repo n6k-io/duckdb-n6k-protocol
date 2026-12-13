@@ -27,7 +27,7 @@ export type WasmDatabase = { connect(): Promise<RawWasmConnection> };
 
 // send() answers `undefined` (not a rejection) once the worker is detached.
 async function sendOrThrow(
-  raw: RawWasmConnection,
+  raw: Pick<RawWasmConnection, "send">,
   sql: string,
   allowStreamResult?: boolean,
 ): Promise<StreamReader> {
@@ -39,7 +39,7 @@ async function sendOrThrow(
 }
 
 export async function queryViaSend(
-  raw: RawWasmConnection,
+  raw: Pick<RawWasmConnection, "send">,
   sql: string,
 ): Promise<ArrowLikeResult> {
   // allowStreamResult=true delivers batches incrementally, which is what makes a read cancellable (close mid-drain).

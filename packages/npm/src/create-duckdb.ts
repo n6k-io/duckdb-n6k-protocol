@@ -43,6 +43,23 @@ function jsDelivrBundlesWithThreads(
   };
 }
 
+// The extension loads only into the threaded (coi) bundle; selectBundle falls back to base without wasm threads or
+// SIMD, or when the page is not cross-origin isolated. An explicit bundle is the caller's choice, as in createDuckDB.
+function isThreaded(bundle: duckdb.DuckDBBundle): boolean {
+  return bundle.pthreadWorker != null;
+}
+
+export async function browserDuckDBSupported(
+  bundle?: duckdb.DuckDBBundle,
+): Promise<boolean> {
+  if (typeof Worker === "undefined") return false;
+  if (bundle) return true;
+  const duckdbWasm = await import("@duckdb/duckdb-wasm");
+  return isThreaded(
+    await duckdbWasm.selectBundle(jsDelivrBundlesWithThreads(duckdbWasm)),
+  );
+}
+
 let nextInstanceId = 1;
 let liveWorkers = 0;
 
@@ -87,10 +104,7 @@ export async function createDuckDB(
     pthreadWorker: bundle.pthreadWorker,
   });
 
-  // A null pthreadWorker means selectBundle fell back to base (no wasm threads or
-  // SIMD / not cross-origin isolated), which the extension can't load into. An
-  // explicit opts.bundle is the caller's responsibility.
-  if (!opts.bundle && bundle.pthreadWorker == null) {
+  if (!opts.bundle && !isThreaded(bundle)) {
     throw new TypeError(
       "n6k requires the threaded (coi) duckdb-wasm bundle, but selectBundle " +
         `resolved to a non-threaded bundle (${bundle.mainModule}). The browser ` +

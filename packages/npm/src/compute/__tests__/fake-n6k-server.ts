@@ -58,7 +58,7 @@ export class FakeN6kServer {
   readonly url: string;
   handlers: Partial<Record<number, ReqHandler>> = {};
   execs: string[] = [];
-  execError: (sql: string) => string | undefined = () => undefined;
+  execError: (sql: string) => string | undefined = () => {};
   private readonly peers = new Set<Peer>();
   private readonly server: Server<{ id: number }>;
   private nextPeer = 1;
