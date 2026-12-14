@@ -1,5 +1,6 @@
-import { RecordBatchReader } from "apache-arrow";
+import { type RecordBatch, RecordBatchReader } from "apache-arrow";
 import type { ArrowLikeBatch, StreamReader } from "../connection-shape";
+import { planBatch } from "./duckdb-arrow-types";
 import { FT, OP } from "../protocol-generated";
 import { frameError, type ComputeSession } from "./compute-session";
 
@@ -65,8 +66,17 @@ export async function openStream(
   }
 
   async function* batches(): AsyncGenerator<ArrowLikeBatch> {
+    let schema: unknown;
+    let plan: ReturnType<typeof planBatch>;
     try {
-      for await (const batch of reader) yield batch;
+      for await (const batch of reader) {
+        const raw = batch as unknown as RecordBatch;
+        if (raw.schema !== schema) {
+          schema = raw.schema;
+          plan = planBatch(raw.schema);
+        }
+        yield (plan ? plan(raw) : raw) as unknown as ArrowLikeBatch;
+      }
     } finally {
       finish();
     }
