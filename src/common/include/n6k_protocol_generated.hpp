@@ -132,7 +132,9 @@ constexpr const char *CAP_CATALOG_PLANS = "catalog_plans";
 constexpr const char *CAP_HAS_FUNCTION = "has_function";
 constexpr const char *CAP_SCHEMA_DDL = "schema_ddl";
 constexpr const char *CAP_RPC_SIGNATURES = "rpc_signatures";
+constexpr const char *CAP_ATTACHED_INVALIDATIONS = "attached_invalidations";
 constexpr std::array<const char *, 3> HELLO_CAPS = {{"crossing", "jsonrpc", "mcp"}};
+constexpr std::array<const char *, 1> OPT_IN_HELLO_CAPS = {{"attached_invalidations"}};
 constexpr std::array<const char *, 2> APP_HELLO_CAPS = {{"jsonrpc", "mcp"}};
 constexpr std::array<const char *, 4> OPEN_CAPS = {{"catalog_plans", "has_function", "schema_ddl", "rpc_signatures"}};
 

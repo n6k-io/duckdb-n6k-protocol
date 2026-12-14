@@ -15,8 +15,8 @@ export type Replace = (
   token: string,
 ) => Promise<void>;
 
-const MIN_BACKOFF_MS = 500;
-const MAX_BACKOFF_MS = 30_000;
+export const MIN_BACKOFF_MS = 500;
+export const MAX_BACKOFF_MS = 30_000;
 
 function resolveToken(token: SocketToken): Promise<string> {
   return Promise.resolve(typeof token === "function" ? token() : token);

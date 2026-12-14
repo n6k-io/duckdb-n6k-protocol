@@ -15,9 +15,14 @@ function sqlEscape(v: string): string {
   return v.replaceAll("'", "''");
 }
 
-export function renderAttachSql(catalog: string, c: AttachConfig): string {
+export function renderAttachSql(
+  catalog: string,
+  c: AttachConfig,
+  { ifNotExists = false }: { ifNotExists?: boolean } = {},
+): string {
   const parts = Object.entries(c.options).map(([k, v]) =>
     k.toUpperCase() === "TYPE" ? `TYPE ${v}` : `${k} '${sqlEscape(v)}'`,
   );
-  return `ATTACH '${sqlEscape(c.path)}' AS ${catalog} (${parts.join(", ")});`;
+  const attach = ifNotExists ? "ATTACH IF NOT EXISTS" : "ATTACH";
+  return `${attach} '${sqlEscape(c.path)}' AS ${catalog} (${parts.join(", ")});`;
 }

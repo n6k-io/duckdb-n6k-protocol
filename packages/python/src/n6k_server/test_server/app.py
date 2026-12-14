@@ -439,7 +439,15 @@ async def _resolve(handle: LiveServe, name: str) -> None:
     live.catalogs.append(name)
 
 
-register(app, prefix="", connect=_open_db, authenticate=_authenticate, on_serve=_on_serve, resolve=_resolve, on_close=release_providers)
+register(
+    app,
+    prefix="",
+    connect=_open_db,
+    authenticate=_authenticate,
+    on_serve=_on_serve,
+    resolve=_resolve,
+    on_close=release_providers,
+)
 
 register(
     app,
@@ -604,7 +612,15 @@ async def _tuned_ws(ws: WebSocket) -> None:
             live.handle = handle
 
     try:
-        await serve_ws(ws, connect, authenticate, {}, ping_interval_ms=ping_interval_ms, on_serve=on_serve, on_close=release_providers)
+        await serve_ws(
+            ws,
+            connect,
+            authenticate,
+            {},
+            ping_interval_ms=ping_interval_ms,
+            on_serve=on_serve,
+            on_close=release_providers,
+        )
     except WebSocketDisconnect:
         pass
     except Exception as exc:  # noqa: BLE001 - surface the reason, don't hang the client

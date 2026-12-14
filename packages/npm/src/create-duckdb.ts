@@ -43,6 +43,49 @@ function jsDelivrBundlesWithThreads(
   };
 }
 
+function isThreaded(bundle: duckdb.DuckDBBundle): boolean {
+  return bundle.pthreadWorker != null;
+}
+
+export type PageFeatures = {
+  worker: boolean;
+  crossOriginIsolated: boolean;
+  sharedArrayBuffer: boolean;
+  wasmThreads: boolean;
+  wasmSIMD: boolean;
+  wasmExceptions: boolean;
+};
+
+// The extension loads only into the threaded (coi) bundle, which needs shared wasm memory: a cross-origin isolated
+// page with SharedArrayBuffer, plus the wasm features duckdb-wasm's selectBundle requires for it.
+export function canRunThreadedDuckDB(
+  page: PageFeatures,
+  bundle: duckdb.DuckDBBundle,
+): boolean {
+  return Object.values(page).every(Boolean) && isThreaded(bundle);
+}
+
+// Whether this page can run in-browser DuckDB with `bundle`, or with the bundle createDuckDB would select.
+export async function browserDuckDBSupported(
+  bundle?: duckdb.DuckDBBundle,
+): Promise<boolean> {
+  const duckdbWasm = await import("@duckdb/duckdb-wasm");
+  const features = await duckdbWasm.getPlatformFeatures();
+  const page: PageFeatures = {
+    worker: typeof Worker !== "undefined",
+    crossOriginIsolated: globalThis.crossOriginIsolated === true,
+    sharedArrayBuffer: typeof SharedArrayBuffer !== "undefined",
+    wasmThreads: features.wasmThreads,
+    wasmSIMD: features.wasmSIMD,
+    wasmExceptions: features.wasmExceptions,
+  };
+  return canRunThreadedDuckDB(
+    page,
+    bundle ??
+      (await duckdbWasm.selectBundle(jsDelivrBundlesWithThreads(duckdbWasm))),
+  );
+}
+
 let nextInstanceId = 1;
 let liveWorkers = 0;
 
@@ -87,10 +130,7 @@ export async function createDuckDB(
     pthreadWorker: bundle.pthreadWorker,
   });
 
-  // A null pthreadWorker means selectBundle fell back to base (no wasm threads or
-  // SIMD / not cross-origin isolated), which the extension can't load into. An
-  // explicit opts.bundle is the caller's responsibility.
-  if (!opts.bundle && bundle.pthreadWorker == null) {
+  if (!opts.bundle && !isThreaded(bundle)) {
     throw new TypeError(
       "n6k requires the threaded (coi) duckdb-wasm bundle, but selectBundle " +
         `resolved to a non-threaded bundle (${bundle.mainModule}). The browser ` +

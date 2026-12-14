@@ -13,7 +13,14 @@ from typing import Any, AsyncIterator, List, Optional
 import duckdb
 import pyarrow as pa
 
-from virtual_catalog.rpc_stream import HostStreamUdfs, RpcEntry, RpcEntryFn, RpcRegistry, StreamingRpc, register_rpc_streams
+from virtual_catalog.rpc_stream import (
+    HostStreamUdfs,
+    RpcEntry,
+    RpcEntryFn,
+    RpcRegistry,
+    StreamingRpc,
+    register_rpc_streams,
+)
 
 ECHO_SCHEMA = pa.schema([("arg0", pa.string())])
 TICK_SCHEMA = pa.schema([("seq", pa.int64())])

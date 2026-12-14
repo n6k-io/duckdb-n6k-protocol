@@ -5,6 +5,78 @@
 
 #include "duckdb/common/exception.hpp"
 
+#ifdef _WIN32
+
+namespace duckdb {
+namespace n6k {
+
+[[noreturn]] static void ThrowUnsupported() {
+	throw NotImplementedException("n6k_server: Unix domain sockets are not supported on Windows");
+}
+
+UdsConnection::~UdsConnection() = default;
+
+void UdsConnection::Close() {
+}
+
+void UdsConnection::CloseInbound() {
+}
+
+void UdsConnection::AdoptBlockingDupOfFd(int) {
+	ThrowUnsupported();
+}
+
+void UdsConnection::Adopt(int) {
+	ThrowUnsupported();
+}
+
+bool UdsConnection::WaitReadable(int) {
+	ThrowUnsupported();
+}
+
+bool UdsConnection::ReadFrame(std::string &, StreamFrameType &) {
+	ThrowUnsupported();
+}
+
+FrameRead UdsConnection::ReadFrameBy(std::string &, StreamFrameType &, std::chrono::steady_clock::time_point) {
+	ThrowUnsupported();
+}
+
+void UdsConnection::WriteFrame(StreamFrameType, const std::string &) {
+	ThrowUnsupported();
+}
+
+void UdsConnection::ShutdownWrite() {
+	ThrowUnsupported();
+}
+
+void UdsConnection::SendClose(int, const std::string &) {
+	ThrowUnsupported();
+}
+
+UdsListener::UdsListener(const std::string &path) : path_(path) {
+	ThrowUnsupported();
+}
+
+UdsListener::~UdsListener() = default;
+
+int UdsListener::Accept(int) {
+	ThrowUnsupported();
+}
+
+bool UdsPathFits(const std::string &) {
+	ThrowUnsupported();
+}
+
+uint64_t UdsPathMax() {
+	ThrowUnsupported();
+}
+
+} // namespace n6k
+} // namespace duckdb
+
+#else
+
 #include <cerrno>
 #include <chrono>
 #include <cstring>
@@ -308,3 +380,5 @@ int UdsListener::Accept(int timeout_ms) {
 
 } // namespace n6k
 } // namespace duckdb
+
+#endif

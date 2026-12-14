@@ -12,18 +12,12 @@ duckdb_extension_load(n6k_client
     LOAD_TESTS
 )
 
-# n6k_server serves over a Unix domain socket (src/n6k_server/uds_transport.cpp:
-# AF_UNIX, sys/socket.h, poll, etc.), which has no Windows equivalent. The whole
-# extension is POSIX-only, so don't build it on Windows. (WIN32 is true for both
-# MSVC and the MinGW cross-toolchain.)
-if(NOT WIN32)
-    duckdb_extension_load(n6k_server
-        SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/src/n6k_server
-        INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/src/n6k_server/include
-        EXTENSION_VERSION "v${N6K_VERSION}"
-        LOAD_TESTS
-    )
-endif()
+duckdb_extension_load(n6k_server
+    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}/src/n6k_server
+    INCLUDE_DIR ${CMAKE_CURRENT_LIST_DIR}/src/n6k_server/include
+    EXTENSION_VERSION "v${N6K_VERSION}"
+    LOAD_TESTS
+)
 
 # n6k_testing holds the SQL functions that exist only to be called by tests. It is
 # built so sqllogictest and pytest can `require`/LOAD it, and deliberately never

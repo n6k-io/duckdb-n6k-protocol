@@ -5,6 +5,9 @@
 #include "n6k_source.hpp"
 #include "ws_json.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/logging/logger.hpp"
+#include "duckdb/main/connection.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
@@ -52,11 +55,18 @@ void N6kCatalog::HandlePushInvalidate(const std::string &body) {
 	if (!doc.Parsed()) {
 		return;
 	}
+	// Names a catalog the server ATTACHed, not this one.
+	if (!n6k::JsonGetStr(doc.Root(), "catalog").empty()) {
+		return;
+	}
 	auto schema_names = n6k::JsonGetStrArray(doc.Root(), "schemas");
 	if (schema_names.empty()) {
 		return;
 	}
 	InvalidateSchemas(schema_names);
+#ifndef WASM_LOADABLE_EXTENSIONS
+	ForwardToServedSockets(schema_names);
+#endif
 #ifdef WASM_LOADABLE_EXTENSIONS
 	// After the refresh, so whatever the host refetches on this notice sees it.
 	string joined;
@@ -67,6 +77,36 @@ void N6kCatalog::HandlePushInvalidate(const std::string &body) {
 	                          "', '" + n6k::EscapeSingleQuotedJsLiteral(joined) + "')");
 #endif
 }
+
+#ifndef WASM_LOADABLE_EXTENSIONS
+void N6kCatalog::ForwardToServedSockets(const std::vector<std::string> &schema_names) {
+	static constexpr const char *PUSH_FN = "n6k_serve_push_attached_invalidate";
+	auto &database = GetDatabase();
+	Connection con(database);
+	auto &context = *con.context;
+	// Looked up in the system catalog only: a missing-function error would search every attached catalog, this one
+	// included, and this runs on the thread that answers it.
+	bool loaded = false;
+	context.RunFunctionInTransaction([&]() {
+		loaded = Catalog::GetSystemCatalog(context).GetEntry(context, CatalogType::TABLE_FUNCTION_ENTRY,
+		                                                     Identifier(DEFAULT_SCHEMA), Identifier(PUSH_FN),
+		                                                     OnEntryNotFound::RETURN_NULL) != nullptr;
+	});
+	if (!loaded) {
+		return;
+	}
+	auto sql = StringUtil::Format("CALL system.main.%s(%s", PUSH_FN, SQLString(GetName().GetIdentifierName()));
+	for (auto &name : schema_names) {
+		sql += StringUtil::Format(", %s", SQLString(name));
+	}
+	sql += ")";
+	auto result = con.Query(sql);
+	if (result->HasError()) {
+		DUCKDB_LOG_WARNING(database, "n6k: forwarding an invalidation of %s failed: %s", GetName().GetIdentifierName(),
+		                   result->GetError());
+	}
+}
+#endif
 
 void N6kCatalog::InvalidateSchemas(const std::vector<std::string> &schema_names) {
 	Source().ForgetServerFunctions();

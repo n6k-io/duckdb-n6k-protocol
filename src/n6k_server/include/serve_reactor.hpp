@@ -225,7 +225,7 @@ struct ServedLink {
 	int64_t statements = 0;
 
 	std::mutex mu;
-	std::shared_ptr<FarRun> far;
+	std::shared_ptr<FarRun> far_run;
 	bool cancelled = false;
 	std::string cancel_reason;
 	RequestEnd::By cancelled_by = RequestEnd::By::SELF;
@@ -412,6 +412,12 @@ public:
 	// nothing. Safe to call from any thread.
 	int NotifyInvalidate(const std::string &catalog, const std::vector<std::string> &schemas);
 
+	// Push OP_CATALOG_INVALIDATED tagged with `catalog` on this socket's lowest open ns. `catalog` is not checked
+	// against the sessions' catalogs: a client that has one open under the same name receives a tagged push, which
+	// it does not apply to that session. Returns 1 if pushed; 0 when the socket was not granted
+	// CAP_ATTACHED_INVALIDATIONS, has no open session, or `schemas` is empty. Safe to call from any thread.
+	int NotifyAttachedInvalidate(const std::string &catalog, const std::vector<std::string> &schemas);
+
 	// A plan on `link`'s session names `catalog`. Throws unless a session on this connection has it
 	// open and it is not paused; from then on Inflight and CancelInflight count the link against it.
 	void AdmitPlanCatalog(ServedLink &link, const std::string &catalog);
@@ -552,6 +558,7 @@ private:
 	// Set by Authenticate before the reactor registers; read-only after.
 	std::vector<std::string> app_caps_;
 	bool accepts_text_ = false;
+	std::atomic<bool> attached_invalidations_ {false};
 	hugeint_t session_id_;
 
 	std::mutex text_mu_;
@@ -810,6 +817,10 @@ private:
 // Push an invalidation to every reactor on `db` serving `catalog`. Returns the number of sessions
 // notified across all of them, which is what makes a no-op distinguishable from a delivery.
 int BroadcastInvalidate(DatabaseInstance &db, const std::string &catalog, const std::vector<std::string> &schemas);
+
+// ServeReactor::NotifyAttachedInvalidate on every reactor on `db`. Returns the number of sockets pushed to.
+int BroadcastAttachedInvalidate(DatabaseInstance &db, const std::string &catalog,
+                                const std::vector<std::string> &schemas);
 
 // Each function below that takes `session_id`, except ServedSessionStats, acts on the reactor serving that
 // session on `db`, first waiting for it to register (see AwaitServe), since the host may finish its ATTACH

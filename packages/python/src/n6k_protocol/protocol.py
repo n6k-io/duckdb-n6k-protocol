@@ -275,7 +275,8 @@ _FRAME_HEADERS: list[dict[str, Any]] = [
         "name": "PUSH_CATALOG_INVALIDATED",
         "t": FT_PUSH,
         "op": OP_CATALOG_INVALIDATED,
-        "fields": [("schemas", _ARRAY_OF_STR, False)],
+        # `catalog`: see CAP_ATTACHED_INVALIDATIONS in docs/n6k-network-protocol.md.
+        "fields": [("schemas", _ARRAY_OF_STR, False), ("catalog", "string", False)],
     },
     {
         "name": "PUSH_CATALOGS_CHANGED",
@@ -389,8 +390,8 @@ _FRAME_HEADERS: list[dict[str, Any]] = [
 
 
 # Inject the `ns` routing key into every session-scoped variant. HELLO*,
-# PING/PONG, REQ_CATALOG_LIST, RESP_CHUNK_CATALOG and PUSH_CATALOGS_CHANGED are connection-scoped; OPEN* already declare `ns` as required. Done as
-# a post-pass rather than repeating _F_NS in ~20 field lists — the mutation runs at
+# PING/PONG, REQ_CATALOG_LIST, RESP_CHUNK_CATALOG and PUSH_CATALOGS_CHANGED are connection-scoped;
+# OPEN* already declare `ns` as required. Done as a post-pass rather than repeating _F_NS in ~20 field lists — the mutation runs at
 # import, before codegen/validation read the table.
 _NS_EXEMPT: Final = {
     "PING",
@@ -514,9 +515,12 @@ CAP_CATALOG_PLANS: Final = "catalog_plans"
 CAP_HAS_FUNCTION: Final = "has_function"
 CAP_SCHEMA_DDL: Final = "schema_ddl"
 CAP_RPC_SIGNATURES: Final = "rpc_signatures"
+CAP_ATTACHED_INVALIDATIONS: Final = "attached_invalidations"
 
 # What this implementation supports at each level; client and server both send their set.
 HELLO_CAPS: Final = (CAP_CROSSING, CAP_JSONRPC, CAP_MCP)
+# Granted by the server when offered, but not in HELLO_CAPS: a client offers one only if it acts on it.
+OPT_IN_HELLO_CAPS: Final = (CAP_ATTACHED_INVALIDATIONS,)
 # The subset of HELLO_CAPS the server grants only when the app serving the socket provides it.
 APP_HELLO_CAPS: Final = (CAP_JSONRPC, CAP_MCP)
 OPEN_CAPS: Final = (CAP_CATALOG_PLANS, CAP_HAS_FUNCTION, CAP_SCHEMA_DDL, CAP_RPC_SIGNATURES)

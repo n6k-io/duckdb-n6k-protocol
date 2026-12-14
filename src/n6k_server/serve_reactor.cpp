@@ -1483,10 +1483,10 @@ void ServeReactor::UntrackSession(int64_t ns) {
 // The Connection outlives CrossingFar, and a canceller holding this outlives both's use.
 struct FarRun {
 	FarRun(DatabaseInstance &db, const std::string &catalog, CrossingFarOptions options)
-	    : connection(db), far(connection, catalog, std::move(options)) {
+	    : connection(db), crossing_far(connection, catalog, std::move(options)) {
 	}
 	Connection connection;
-	CrossingFar far;
+	CrossingFar crossing_far;
 };
 
 void ServeReactor::RunServedLink(const std::shared_ptr<ServedLink> &link) {
@@ -1523,14 +1523,14 @@ void ServeReactor::RunServedLink(const std::shared_ptr<ServedLink> &link) {
 		bool cancelled;
 		{
 			std::lock_guard<std::mutex> guard(link->mu);
-			link->far = run;
+			link->far_run = run;
 			cancelled = link->cancelled;
 			cancel_reason = link->cancel_reason;
 		}
 		if (cancelled) {
-			run->far.Cancel(cancel_reason);
+			run->crossing_far.Cancel(cancel_reason);
 		}
-		end = run->far.Serve(*link->state);
+		end = run->crossing_far.Serve(*link->state);
 	} catch (const std::exception &ex) {
 		failure = ErrorData(ex);
 	}
@@ -1538,7 +1538,7 @@ void ServeReactor::RunServedLink(const std::shared_ptr<ServedLink> &link) {
 	bool closed = false;
 	{
 		std::lock_guard<std::mutex> guard(link->mu);
-		link->far.reset();
+		link->far_run.reset();
 		// A client waiting on a stream the statement never reached hears why from this.
 		if (link->cancelled) {
 			failure = ErrorData(ExceptionType::INTERRUPT, link->cancel_reason);
@@ -1585,11 +1585,11 @@ void ServeReactor::CancelServedLink(ServedLink &link, const std::string &reason,
 		link.cancel_reason = reason;
 		link.cancelled_by = by;
 		link.cancel_is_rollback = rollback;
-		run = link.far;
+		run = link.far_run;
 	}
 	link.state->Fail(ErrorData(ExceptionType::INTERRUPT, reason));
 	if (run) {
-		run->far.Cancel(reason);
+		run->crossing_far.Cancel(reason);
 	}
 }
 
@@ -1802,6 +1802,26 @@ int ServeReactor::NotifyInvalidate(const std::string &catalog, const std::vector
 		SendFrame(PackPushInvalidate(ns, schemas));
 	}
 	return static_cast<int>(targets.size());
+}
+
+int ServeReactor::NotifyAttachedInvalidate(const std::string &catalog, const std::vector<std::string> &schemas) {
+	if (schemas.empty() || !attached_invalidations_.load()) {
+		return 0;
+	}
+	int64_t lowest = 0;
+	{
+		std::lock_guard<std::mutex> lk(push_mu_);
+		for (auto &entry : push_sessions_) {
+			if (lowest == 0 || entry.first < lowest) {
+				lowest = entry.first;
+			}
+		}
+	}
+	if (lowest == 0) {
+		return 0;
+	}
+	SendFrame(PackPushInvalidate(lowest, schemas, catalog));
+	return 1;
 }
 
 void ServeReactor::CloseSessionAndCancelItsRequests(int64_t ns) {
@@ -2092,6 +2112,18 @@ int BroadcastInvalidate(DatabaseInstance &db, const std::string &catalog, const 
 	return notified;
 }
 
+int BroadcastAttachedInvalidate(DatabaseInstance &db, const std::string &catalog,
+                                const std::vector<std::string> &schemas) {
+	std::lock_guard<std::mutex> lk(RegistryMutex());
+	int notified = 0;
+	for (auto &entry : RegistryEntries()) {
+		if (entry.first == &db) {
+			notified += entry.second->NotifyAttachedInvalidate(catalog, schemas);
+		}
+	}
+	return notified;
+}
+
 // Callers hold `lk` across their use of the result for the same reason as BroadcastInvalidate; no
 // ServeReactor method they call blocks on a socket or re-enters the registry. An unknown id throws at
 // once; a known one waits for its serve to register, or gives up when that serve ends first or after
@@ -2367,7 +2399,10 @@ bool ServeReactor::Authenticate(const HelloRequest &hello) {
 			accepts_text_ = true;
 		}
 	}
-	SendFrame(PackHelloAck(GrantedHelloCaps(hello.capabilities, app_caps_)));
+	const auto granted = GrantedHelloCaps(hello.capabilities, app_caps_);
+	attached_invalidations_.store(std::find(granted.begin(), granted.end(), CAP_ATTACHED_INVALIDATIONS) !=
+	                              granted.end());
+	SendFrame(PackHelloAck(granted));
 	return true;
 }
 

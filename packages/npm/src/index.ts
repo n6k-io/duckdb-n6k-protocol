@@ -10,7 +10,7 @@ export {
   type JsonRpcCallOptions,
   type JsonRpcClient,
 } from "./jsonrpc";
-export { createDuckDB } from "./create-duckdb";
+export { browserDuckDBSupported, createDuckDB } from "./create-duckdb";
 export type { DuckDBInstance } from "./create-duckdb";
 export { N6kDuckDB } from "./n6k-duckdb";
 export type {
@@ -47,3 +47,9 @@ export type {
   ConnectionLike,
   StreamReader,
 } from "./connection-shape";
+export { openBrowserOrComputeDuckDB } from "./compute/open-browser-or-compute-duckdb";
+export type {
+  OpenBrowserOrComputeOptions,
+  OpenedDuckDB,
+} from "./compute/open-browser-or-compute-duckdb";
+export type { Compute, Source } from "./compute/types";
