@@ -4,6 +4,7 @@
 #include "crossing_link.hpp"
 #include "n6k_catalog_session.hpp"
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/mutex.hpp"
 
@@ -48,6 +49,7 @@ public:
 	vector<string> SetCrossingOperators(const string &action, const vector<string> &names);
 
 	void ForgetServerFunctions();
+	//! Runs on the socket reader thread, so it must not take `lock`, which is held across TABLES_LIST.
 	void ForgetListing();
 
 	//! Whether the server lists its table functions (CAP_RPC_SIGNATURES).
@@ -65,7 +67,9 @@ private:
 	//! Empty unless grouped: a slice over several catalogs runs on one session.
 	string floor_catalog;
 	mutex lock;
-	bool listed = false;
+	atomic<idx_t> invalidations {1};
+	//! The `invalidations` the listing was requested at; 0 when there is none.
+	idx_t listed_at = 0;
 	case_insensitive_map_t<case_insensitive_map_t<N6kTableInfo>> tables;
 	case_insensitive_map_t<vector<string>> schema_verbs;
 	case_insensitive_map_t<vector<n6k::WsTableFunctionRow>> table_functions;

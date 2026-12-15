@@ -1674,8 +1674,7 @@ void ServeReactor::HandleLinkFrame(FrameType type, int64_t ns, const msgpack::ob
 	switch (type) {
 	case FrameType::LINK_CANCEL:
 		cancels_.fetch_add(1);
-		CancelServedLink(*link, "n6k_server: the client cancelled its transaction", RequestEnd::By::CLIENT,
-		                 link->state->ControlIdleSinceMs() != 0);
+		CancelServedLink(*link, "n6k_server: the client cancelled its transaction", RequestEnd::By::CLIENT);
 		break;
 	case FrameType::LINK_CLOSE:
 		link->closing = true;
