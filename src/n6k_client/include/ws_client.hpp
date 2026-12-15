@@ -130,7 +130,8 @@ public:
 
 	// One far transaction. `should_abort` guards the reconnect this call runs when the connection is down. A link
 	// never survives the connection: a drop fails it.
-	std::shared_ptr<N6kLinkState> OpenLink(DatabaseInstance &db, idx_t streams, const AbortCheck &should_abort);
+	std::shared_ptr<N6kLinkState> OpenLink(DatabaseInstance &db, idx_t streams, const std::string &txn,
+	                                       const AbortCheck &should_abort);
 	void CloseLink(N6kLinkState &link);
 
 	// Server-initiated PUSH dispatch; invoked on the thread delivering inbound frames. A PUSH that arrives while

@@ -6,6 +6,7 @@ from n6k_protocol.engine import pack_frame, unpack_frame, validate_header
 from n6k_protocol.protocol import (
     FT_HELLO,
     FT_HELLO_ACK,
+    FT_LINK_OPEN,
     FT_OPEN,
     FT_OPEN_ACK,
     FT_OPEN_PENDING,
@@ -95,6 +96,13 @@ def test_open_pending_carries_ns_and_an_optional_message():
 def test_open_pending_without_ns_or_with_extra_keys_is_rejected(header):
     with pytest.raises(ValueError):
         validate_header(header)
+
+
+def test_link_open_carries_an_optional_string_txn():
+    validate_header({"t": FT_LINK_OPEN, "ns": 1, "link": 1})
+    validate_header({"t": FT_LINK_OPEN, "ns": 1, "link": 1, "txn": "0"})
+    with pytest.raises(ValueError):
+        validate_header({"t": FT_LINK_OPEN, "ns": 1, "link": 1, "txn": 0})
 
 
 def test_a_client_tolerates_at_least_one_missed_open_pending():

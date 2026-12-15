@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <set>
 #include <string>
 #include <thread>
@@ -236,5 +237,62 @@ TEST_CASE("catalogs on one socket share it and read across each other", "[twin][
 		REQUIRE(first != std::string::npos);
 		REQUIRE(plan.find("Crossing Remote", first + 1) != std::string::npos);
 		REQUIRE(client.Rows(sql) == RowList {"3"});
+	}
+}
+
+TEST_CASE("every link names the client transaction it belongs to", "[twin][connection][txn]") {
+	N6kTwin twin({"a", "b"});
+	SeedMarkers(twin, {"a", "b"});
+	auto &client = twin.BareClient();
+	const auto connection_id = client.Connect();
+	client.AttachAs("a", "a", connection_id);
+	client.AttachAs("b", "b", connection_id);
+	const auto opened_by = [&](const std::function<void()> &run) {
+		const auto before = client.SentLinkTxns().size();
+		run();
+		auto links = client.SentLinkTxns();
+		links.erase(links.begin(), links.begin() + static_cast<std::ptrdiff_t>(before));
+		return links;
+	};
+	const auto write_a_read_b = [&] {
+		client.Near("BEGIN");
+		client.Near("INSERT INTO a.main.marker VALUES ('new')");
+		client.Rows("SELECT catalog FROM b.main.marker");
+		client.Near("COMMIT");
+	};
+
+	SECTION("links of one transaction share an id, and the next transaction has another") {
+		const auto first = opened_by(write_a_read_b);
+		REQUIRE(first.size() == 2);
+		REQUIRE(first[0].first != first[1].first);
+		REQUIRE(!first[0].second.empty());
+		REQUIRE(first[0].second == first[1].second);
+
+		const auto second = opened_by(write_a_read_b);
+		REQUIRE(second.size() == 2);
+		REQUIRE(second[0].second == second[1].second);
+		REQUIRE(second[0].second != first[0].second);
+	}
+
+	SECTION("transactions open at once have different ids") {
+		auto other = client.NearConnection();
+		const auto links = opened_by([&] {
+			client.Near("BEGIN");
+			TwinRun(*other, "BEGIN");
+			client.Rows("SELECT catalog FROM a.main.marker");
+			TwinRun(*other, "SELECT catalog FROM a.main.marker");
+			client.Near("COMMIT");
+			TwinRun(*other, "COMMIT");
+		});
+		REQUIRE(links.size() == 2);
+		REQUIRE(!links[0].second.empty());
+		REQUIRE(!links[1].second.empty());
+		REQUIRE(links[0].second != links[1].second);
+	}
+
+	SECTION("a statement outside BEGIN sends an id") {
+		const auto links = opened_by([&] { client.Rows("SELECT catalog FROM a.main.marker"); });
+		REQUIRE(links.size() == 1);
+		REQUIRE(!links[0].second.empty());
 	}
 }

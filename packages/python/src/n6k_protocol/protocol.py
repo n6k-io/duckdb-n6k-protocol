@@ -238,7 +238,7 @@ _FRAME_HEADERS: list[dict[str, Any]] = [
     {"name": "CANCEL", "t": FT_CANCEL, "fields": [_F_ID]},
     {"name": "CREDIT", "t": FT_CREDIT, "fields": [_F_ID, ("n", "integer", True)]},
     # ── Links: one far transaction and its streams. See docs/n6k-network-protocol.md ─────
-    {"name": "LINK_OPEN", "t": FT_LINK_OPEN, "fields": [("link", "integer", True)]},
+    {"name": "LINK_OPEN", "t": FT_LINK_OPEN, "fields": [("link", "integer", True), ("txn", "string", False)]},
     {"name": "LINK_CANCEL", "t": FT_LINK_CANCEL, "fields": [("link", "integer", True)]},
     {"name": "LINK_CLOSE", "t": FT_LINK_CLOSE, "fields": [("link", "integer", True)]},
     {

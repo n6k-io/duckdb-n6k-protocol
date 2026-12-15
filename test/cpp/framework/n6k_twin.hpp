@@ -238,6 +238,23 @@ public:
 		return values;
 	}
 
+	std::vector<std::pair<int64_t, std::string>> SentLinkTxns() {
+		std::lock_guard<std::mutex> lk(lock);
+		std::vector<std::pair<int64_t, std::string>> values;
+		for (auto &frame : sent) {
+			size_t offset = 0;
+			auto handle = msgpack::unpack(frame.data(), frame.size(), offset);
+			if (n6k::GetInt(handle.get(), "t", -1) == static_cast<int64_t>(n6k::FrameType::LINK_OPEN)) {
+				values.emplace_back(n6k::GetInt(handle.get(), "ns", 0), n6k::GetStr(handle.get(), "txn"));
+			}
+		}
+		return values;
+	}
+
+	unique_ptr<Connection> NearConnection() {
+		return make_uniq<Connection>(*near_db);
+	}
+
 	void AttachAs(const std::string &alias, const std::string &catalog, const std::string &connection_id) {
 		TwinRun(*con, "ATTACH '' AS " + alias + " (TYPE n6k, CONNECTION '" + connection_id + "'" +
 		                  (alias == catalog ? "" : ", CATALOG '" + catalog + "'") + ")");

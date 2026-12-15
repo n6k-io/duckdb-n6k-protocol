@@ -22,6 +22,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 #include <algorithm>
 
@@ -443,7 +444,9 @@ private:
 
 unique_ptr<CrossingLink> N6kSource::Connect(ClientContext &context) {
 	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
-	auto state = session->OpenLink(db, MaxValue<idx_t>(threads, 1), [&context]() { return context.IsInterrupted(); });
+	const auto txn = to_string(MetaTransaction::Get(context).global_transaction_id);
+	auto state =
+	    session->OpenLink(db, MaxValue<idx_t>(threads, 1), txn, [&context]() { return context.IsInterrupted(); });
 	// Weak: a strong reference would have the context's own transaction keep the context alive.
 	weak_ptr<ClientContext> weak_context = context.shared_from_this();
 	std::weak_ptr<n6k::N6kLinkState> weak_state = state;
