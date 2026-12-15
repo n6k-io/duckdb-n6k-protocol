@@ -314,9 +314,9 @@ public:
 		return client_->AwaitReadySessionAndSendRequest(op, body_json, should_cancel);
 	}
 
-	std::shared_ptr<n6k::N6kLinkState> OpenLink(DatabaseInstance &db, idx_t streams,
+	std::shared_ptr<n6k::N6kLinkState> OpenLink(DatabaseInstance &db, idx_t streams, const string &txn,
 	                                            const StreamCancelCheck &should_abort) override {
-		return client_->OpenLink(db, streams, should_abort);
+		return client_->OpenLink(db, streams, txn, should_abort);
 	}
 
 	void CloseLink(n6k::N6kLinkState &link) override {

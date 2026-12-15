@@ -10,6 +10,9 @@ the server runs them with crossing's far side. This is protocol version 13: it r
 `TXN_*`, `CREATE_TABLE`, `ALTER_TABLE`, `CREATE_VIEW` and `DROP_VIEW` ops and every `txn` field, and adds the `LINK_*`
 and `STREAM_*` frames. A client and server of different versions do not connect.
 
+`LINK_OPEN` carries an optional `txn`, the same on every link one client transaction opens, so a server can tell which
+links belong together. `n6k_server` ignores it.
+
 `RETURNING`, `DROP TABLE`, `ALTER COLUMN TYPE`, `ALTER TABLE RENAME TO`, and `CREATE TABLE` with a default, `CHECK` or
 generated column now work on an attached database, as does writing to a table with no primary key. Writes in
 autocommit run in a server transaction, so a statement that fails after its write leaves nothing behind.

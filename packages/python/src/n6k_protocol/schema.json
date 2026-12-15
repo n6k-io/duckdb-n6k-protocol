@@ -305,6 +305,9 @@
         "link": {
           "type": "integer"
         },
+        "txn": {
+          "type": "string"
+        },
         "ns": {
           "type": "integer"
         }

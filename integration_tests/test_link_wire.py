@@ -191,6 +191,16 @@ def test_closing_a_starved_stream_lets_its_commit_through(con: duckdb.DuckDBPyCo
         assert "exception_type" not in _link_end(peer)
 
 
+@pytest.mark.parametrize("txn", [{}, {"txn": "7"}])
+def test_a_link_runs_with_or_without_a_txn(con: duckdb.DuckDBPyConnection, txn: dict[str, str]) -> None:
+    with _serving(con, ", 'a'") as (peer, _):
+        assert _open(peer, NS, "a")["t"] == FT_OPEN_ACK
+        peer.send({"t": FT_LINK_OPEN, "ns": NS, "link": 1, **txn})
+        _control(peer, "ROLLBACK")
+        assert _control_reply(peer) == "DONE"
+        assert "exception_type" not in _link_end(peer)
+
+
 def test_frames_after_a_link_ended_are_dropped(con: duckdb.DuckDBPyConnection) -> None:
     with _serving(con, ", 'a'") as (peer, _):
         assert _open(peer, NS, "a")["t"] == FT_OPEN_ACK

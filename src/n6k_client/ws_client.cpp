@@ -513,7 +513,8 @@ void WsClient::EnsureConnected(const AbortCheck &should_abort) {
 	}
 }
 
-std::shared_ptr<N6kLinkState> WsClient::OpenLink(DatabaseInstance &db, idx_t streams, const AbortCheck &should_abort) {
+std::shared_ptr<N6kLinkState> WsClient::OpenLink(DatabaseInstance &db, idx_t streams, const std::string &txn,
+                                                 const AbortCheck &should_abort) {
 	EnsureConnected(should_abort);
 	std::weak_ptr<WsClient> weak_self = shared_from_this();
 	const auto id = next_link_id_.fetch_add(1);
@@ -537,7 +538,7 @@ std::shared_ptr<N6kLinkState> WsClient::OpenLink(DatabaseInstance &db, idx_t str
 		}
 		throw std::runtime_error("ws client not connected");
 	}
-	SendFrame(PackLinkFrame(FrameType::LINK_OPEN, static_cast<int64_t>(CurrentNs()), id));
+	SendFrame(PackLinkOpen(static_cast<int64_t>(CurrentNs()), id, txn));
 	return link;
 }
 

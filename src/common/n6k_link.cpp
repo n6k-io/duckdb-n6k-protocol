@@ -133,6 +133,21 @@ std::string PackLinkFrame(FrameType type, int64_t ns, uint32_t link) {
 	return std::string(sb.data(), sb.size());
 }
 
+std::string PackLinkOpen(int64_t ns, uint32_t link, const std::string &txn) {
+	msgpack::sbuffer sb;
+	msgpack::packer<msgpack::sbuffer> pk(&sb);
+	pk.pack_map(4);
+	PackString(pk, "t");
+	pk.pack(static_cast<int>(FrameType::LINK_OPEN));
+	PackString(pk, "ns");
+	pk.pack(ns);
+	PackString(pk, "link");
+	pk.pack(link);
+	PackString(pk, "txn");
+	pk.pack(txn);
+	return std::string(sb.data(), sb.size());
+}
+
 std::string PackLinkEnd(int64_t ns, uint32_t link, optional_ptr<const ErrorData> error) {
 	msgpack::sbuffer sb;
 	msgpack::packer<msgpack::sbuffer> pk(&sb);

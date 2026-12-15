@@ -99,7 +99,7 @@ first". See [Sessions](#sessions).
 | 17 | OPEN_ERR | S→C | `{ns, exception_type, exception_message, retriable?}` — the OPEN failed (unserved catalog, duplicate `ns`, `ns` 0, a pending catalog the host reported failed, or a catalog the host could not resolve). Only that session fails; the socket and its other sessions are unaffected. |
 | 18 | OPEN_PENDING | S→C | `{ns, message?}` — the catalog is accepted but not ready, or the host is resolving it. Sent instead of `OPEN_ACK` and repeated every `open_pending_interval_ms` until exactly one `OPEN_ACK` or `OPEN_ERR` ends the open. `message` is a human-readable status. |
 | 19 | HELLO_PENDING | S→C | `{message?}`; connection-scoped. The server is still authenticating. Sent instead of HELLO_ACK, repeated every `open_pending_interval_ms`, until exactly one HELLO_ACK or HELLO_ERR. |
-| 20 | LINK_OPEN | C→S | `{link}` — opens a far transaction (see [Links](#links)). No reply. |
+| 20 | LINK_OPEN | C→S | `{link, txn?}` — opens a far transaction (see [Links](#links)). No reply. |
 | 21 | LINK_CANCEL | C→S | `{link}` — stops what the link is running and rolls its transaction back. |
 | 22 | LINK_CLOSE | C→S | `{link}` — the client is done with the link. |
 | 23 | LINK_END | S→C | `{link, exception_type?, exception_message?}` — the far transaction ended; with an error when it failed or was refused. |
@@ -171,6 +171,14 @@ Reads, writes, table and view DDL, and transactions travel on links, not as REQ 
 A link is one far transaction of a session, served by crossing's far side (`CrossingFar` in `third_party/crossing`). The
 client picks a `link` id, never reused on that session, and sends `LINK_OPEN`. There is no reply: the client may send on
 the link's streams at once.
+
+**Client transactions.** A client transaction opens a link per attached database it uses, and several client
+transactions can share a socket. `txn` on `LINK_OPEN` says which links go together: those with the same `txn` on one
+socket, whatever their `ns`, belong to one client transaction. It is an opaque string, compared only for equality. It
+means nothing outside its socket, where a client never reuses one for another transaction. The n6k client sends it on
+every `LINK_OPEN`, single statements outside `BEGIN` included. It is a hint: a server whose catalogs share a backend can
+run the links in one backend transaction or on one snapshot, and any other may ignore it, as `n6k_server` does. A link
+without a `txn` is a client transaction of its own.
 
 **Streams.** A link carries numbered streams, each with one end at either side. Stream 0 is the control stream; the
 others carry rows. Either end may send first, and frames that arrive for a stream its receiver has not opened yet are
