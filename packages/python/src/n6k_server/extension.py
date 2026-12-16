@@ -6,7 +6,7 @@ secret type and URL scheme are ``n6k``.
 is test-only and never published.
 
 Local builds resolve by name from ``$N6K_EXTENSION_DIR`` (this repo's
-``build/release/extension``); unset, they install from the GCS bucket.
+``build/release/extension``); unset, they install from the Tigris bucket.
 Connections must allow unsigned extensions.
 """
 
@@ -19,7 +19,7 @@ import duckdb
 log = logging.getLogger(__name__)
 
 EXTENSION_DIR_ENV = "N6K_EXTENSION_DIR"
-EXTENSION_REPO = "https://storage.googleapis.com/n6k-duckdb-release"
+EXTENSION_REPO = "https://n6k-duckdb.t3.tigrisfiles.io"
 
 
 def _local_extension_path(name: str) -> Optional[str]:

@@ -57,17 +57,17 @@ set -e
 # upload versioned version
 if [[ $7 = 'true' ]]; then
   if [[ $4 == wasm* ]]; then
-    gcloud storage cp $ext.compressed "gs://$5/$1/$2/$3/$4/$1.duckdb_extension.wasm" --content-encoding=br --content-type=application/wasm
+    aws s3 cp $ext.compressed "s3://$5/$1/$2/$3/$4/$1.duckdb_extension.wasm" --content-encoding br --content-type application/wasm
   else
-    gcloud storage cp $ext.compressed "gs://$5/$1/$2/$3/$4/$1.duckdb_extension.gz"
+    aws s3 cp $ext.compressed "s3://$5/$1/$2/$3/$4/$1.duckdb_extension.gz" --content-type application/octet-stream
   fi
 fi
 
 # upload to latest version
 if [[ $6 = 'true' ]]; then
   if [[ $4 == wasm* ]]; then
-    gcloud storage cp $ext.compressed "gs://$5/$3/$4/$1.duckdb_extension.wasm" --content-encoding=br --content-type=application/wasm
+    aws s3 cp $ext.compressed "s3://$5/$3/$4/$1.duckdb_extension.wasm" --content-encoding br --content-type application/wasm
   else
-    gcloud storage cp $ext.compressed "gs://$5/$3/$4/$1.duckdb_extension.gz"
+    aws s3 cp $ext.compressed "s3://$5/$3/$4/$1.duckdb_extension.gz" --content-type application/octet-stream
   fi
 fi
