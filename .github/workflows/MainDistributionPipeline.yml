@@ -144,7 +144,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write
     strategy:
       matrix:
         duckdb_arch:
@@ -175,12 +174,14 @@ jobs:
           name: n6k_client-v2.0.0-extension-${{ matrix.duckdb_arch }}
           path: /tmp/artifact
 
-      - uses: ./.github/actions/setup-gcloud
-
       - name: Deploy
         shell: bash
         env:
-          BUCKET_NAME: n6k-duckdb-release
+          BUCKET_NAME: n6k-duckdb
+          AWS_ACCESS_KEY_ID: ${{ secrets.TIGRIS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TIGRIS_SECRET_ACCESS_KEY }}
+          AWS_ENDPOINT_URL_S3: https://t3.storage.dev
+          AWS_REGION: auto
           DUCKDB_EXTENSION_SIGNING_PK: ${{ secrets.S3_DUCKDB_ORG_EXTENSION_SIGNING_PK }}
           DUCKDB_ARCH: ${{ matrix.duckdb_arch }}
         run: |
