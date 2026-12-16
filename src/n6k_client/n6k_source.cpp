@@ -128,14 +128,15 @@ const void *N6kSource::Group() const {
 }
 
 void N6kSource::ForgetListing() {
-	lock_guard<mutex> guard(lock);
-	listed = false;
+	++invalidations;
 }
 
 void N6kSource::ListIfNeeded() {
-	if (listed) {
+	const idx_t current = invalidations;
+	if (listed_at == current) {
 		return;
 	}
+	listed_at = 0;
 	tables.clear();
 	schema_verbs.clear();
 	table_functions.clear();
@@ -157,7 +158,7 @@ void N6kSource::ListIfNeeded() {
 	for (auto &row : listing.table_functions) {
 		table_functions[row.schema].push_back(std::move(row));
 	}
-	listed = true;
+	listed_at = current;
 }
 
 bool N6kSource::ListsTableFunctions() {
@@ -181,7 +182,7 @@ vector<string> N6kSource::Schemas() {
 
 vector<string> N6kSource::Tables(const string &schema) {
 	lock_guard<mutex> guard(lock);
-	listed = false;
+	listed_at = 0;
 	ListIfNeeded();
 	vector<string> out;
 	auto it = tables.find(schema);
