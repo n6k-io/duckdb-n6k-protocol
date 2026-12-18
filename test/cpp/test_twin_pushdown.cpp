@@ -347,3 +347,26 @@ TEST_CASE("an aggregate ORDER BY folds into the remote", "[twin][pushdown][aggre
 		twin.Same(sql);
 	}
 }
+
+TEST_CASE("a single join on far follows near's scalar_subquery_error_on_multiple_rows", "[twin][pushdown]") {
+	N6kTwin twin;
+	twin.Far("CREATE TABLE db.main.x (id INTEGER, cat VARCHAR)");
+	twin.Far("INSERT INTO db.main.x VALUES (1, 'a'), (2, 'b')");
+	twin.Far("CREATE TABLE db.main.y (cat VARCHAR, v INTEGER)");
+	twin.Far("INSERT INTO db.main.y VALUES ('a', 1), ('a', 2), ('b', 3)");
+	twin.Attach();
+	const std::string sql = "SELECT id, (SELECT v FROM db.main.y WHERE y.cat = x.cat) AS v FROM db.main.x ORDER BY id";
+	const auto plan = twin.Explain(sql);
+	INFO(plan);
+	const auto on_source = plan.find("Runs on source");
+	REQUIRE(on_source != std::string::npos);
+	REQUIRE(plan.find("Join Type: SINGLE", on_source) != std::string::npos);
+
+	twin.Far("SET GLOBAL scalar_subquery_error_on_multiple_rows = false");
+	twin.NearErrors(sql, "More than one row");
+
+	twin.Far("SET GLOBAL scalar_subquery_error_on_multiple_rows = true");
+	twin.Near("SET scalar_subquery_error_on_multiple_rows = false");
+	const auto rows = twin.Rows(sql);
+	REQUIRE(rows.size() == 2);
+}

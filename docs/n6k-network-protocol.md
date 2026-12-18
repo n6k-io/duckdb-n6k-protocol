@@ -185,7 +185,8 @@ others carry rows. Either end may send first, and frames that arrive for a strea
 held for it. Which streams exist, and what they mean, is crossing's.
 
 **Frames.** A stream frame is `[u32 little-endian header length][header][Arrow IPC]`. The header is crossing's, and a
-transport carries it unread. The Arrow part is absent on a frame with no rows; otherwise each direction of a stream is
+transport carries it unread; the Substrait plans in it are specified in
+[crossing's IMPLEMENTING.md](../third_party/crossing/IMPLEMENTING.md#what-travels). The Arrow part is absent on a frame with no rows; otherwise each direction of a stream is
 one Arrow IPC stream, its schema message in the first frame with rows and then one record batch per frame, with no
 end-of-stream marker. Columns are positional and named `c0`, `c1`, …. A stream frame travels as one or more
 `STREAM_DATA` frames of at most 512 KiB of body each, `fin` set on the last.
