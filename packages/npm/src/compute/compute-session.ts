@@ -1,7 +1,7 @@
 import { makeConfig, renderAttachSql } from "../attach/attachment";
 import type { CatalogInputs } from "../attach/catalog-states";
 import { logger as log } from "../logger";
-import { HelloRefusedError } from "../n6k-control";
+import { HelloRefusedError } from "../n6k-socket";
 import {
   CAP_ATTACHED_INVALIDATIONS,
   FT,

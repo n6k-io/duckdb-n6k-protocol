@@ -23,7 +23,7 @@ import {
   type CreateDuckDBOptions,
   type DuckDBInstance,
 } from "./create-duckdb";
-import type { RegisteredWebsocket } from "./n6k-control";
+import type { N6kSocket } from "./n6k-socket";
 import { logger as log, stopwatch } from "./logger";
 import type { WsStatus } from "./types";
 import { createWasmConnect, type WasmDatabase } from "./wasm-lease";
@@ -31,7 +31,7 @@ import { createWasmConnect, type WasmDatabase } from "./wasm-lease";
 // maximumThreads above 1 can deadlock boot(): it LOADs n6k_client after open() (see CreateDuckDBOptions).
 export type N6kDuckDBOptions = Omit<
   CreateDuckDBOptions,
-  "onStatus" | "onCatalogsChanged" | "onInvalidated"
+  "onStatus" | "onInvalidated"
 > & {
   sockets?: Record<string, SocketSpec>;
   databases?: Record<string, DatabaseSpec>;
@@ -47,8 +47,8 @@ export type N6kDuckDBSnapshot = {
   invalidations: Record<string, number>;
   // Per alias: its ATTACH failure, or the failure of the socket it rides.
   errors: Record<string, string>;
-  // Registered sockets by name; a name is present from its first registration until dispose().
-  registrations: Record<string, RegisteredWebsocket>;
+  // Connected sockets by name, before DuckDB is up too; a name is present from its first connect until dispose().
+  registrations: Record<string, N6kSocket>;
 };
 
 export type N6kMetadataFns = {
@@ -77,6 +77,7 @@ export class N6kDuckDB {
   };
   private readonly listeners = new Set<() => void>();
   private booted: Promise<DuckDBInstance> | null = null;
+  private instance: DuckDBInstance | null = null;
   private stopSockets: (() => void) | null = null;
   private readonly duckdbOptions: CreateDuckDBOptions;
   private readonly sockets: Record<string, SocketSpec>;
@@ -117,13 +118,18 @@ export class N6kDuckDB {
 
   private async boot(): Promise<DuckDBInstance> {
     const sinceBoot = stopwatch();
+    const socketsSettled = this.openSockets();
     try {
       const instance = await createDuckDB({
         ...this.duckdbOptions,
         onStatus: (catalog, status) => this.onConnStatus(catalog, status),
         onInvalidated: (catalog) => this.bumpInvalidation(catalog),
       });
-      await this.openSockets(instance);
+      this.instance = instance;
+      for (const conn of Object.values(this.snapshot.registrations)) {
+        instance.adoptWebsocket(conn);
+      }
+      await socketsSettled;
       this.update({ status: "attaching" });
       for (const [alias, config] of Object.entries(this.configs)) {
         await this.attach(instance, alias, config);
@@ -139,7 +145,7 @@ export class N6kDuckDB {
   }
 
   // Resolves once every socket a database rides has registered or failed once.
-  private openSockets(instance: DuckDBInstance): Promise<void> {
+  private openSockets(): Promise<void> {
     const waiting = new Map<string, () => void>();
     const needed = new Set(Object.values(this.socketOf));
     const settled = [...needed].map(
@@ -149,35 +155,31 @@ export class N6kDuckDB {
       waiting.get(name)?.();
       waiting.delete(name);
     };
-    this.stopSockets = startSockets(
-      this.sockets,
-      (socket, token) => instance.registerWebsocket(socket, token),
-      (wsId, socket, token) => instance.replaceWebsocket(wsId, socket, token),
-      {
-        registered: (name, reg) => {
-          this.socketErrors = omitKey(this.socketErrors, name);
-          this.update({
-            registrations: { ...this.snapshot.registrations, [name]: reg },
-          });
-          settle(name);
-        },
-        failed: (name, message) => {
-          this.socketErrors = { ...this.socketErrors, [name]: message };
-          this.update({});
-          settle(name);
-        },
-        recovered: (name) => {
-          this.socketErrors = omitKey(this.socketErrors, name);
-          this.update({});
-        },
-        released: (name) => {
-          this.socketErrors = omitKey(this.socketErrors, name);
-          this.update({
-            registrations: omitKey(this.snapshot.registrations, name),
-          });
-        },
+    this.stopSockets = startSockets(this.sockets, {
+      registered: (name, reg) => {
+        this.instance?.adoptWebsocket(reg);
+        this.socketErrors = omitKey(this.socketErrors, name);
+        this.update({
+          registrations: { ...this.snapshot.registrations, [name]: reg },
+        });
+        settle(name);
       },
-    );
+      failed: (name, message) => {
+        this.socketErrors = { ...this.socketErrors, [name]: message };
+        this.update({});
+        settle(name);
+      },
+      recovered: (name) => {
+        this.socketErrors = omitKey(this.socketErrors, name);
+        this.update({});
+      },
+      released: (name) => {
+        this.socketErrors = omitKey(this.socketErrors, name);
+        this.update({
+          registrations: omitKey(this.snapshot.registrations, name),
+        });
+      },
+    });
     return Promise.all(settled).then(() => {});
   }
 

@@ -1,5 +1,5 @@
 import { createDuckDB } from "../../create-duckdb";
-import type { RegisteredWebsocket } from "../../n6k-control";
+import { connectN6kSocket, type N6kSocket } from "../../n6k-socket";
 import { createWasmConnect, queryViaSend } from "../../wasm-lease";
 import { parseSqlTables } from "../../metadata/parse-sql-tables";
 import { withLease, type ConnectionLike } from "../../connection-shape";
@@ -92,11 +92,17 @@ declare global {
       parseSqlTables: typeof parseSqlTables;
       withLease: typeof withLease;
       unpackFrame: typeof unpackFrame;
-      registerWebsocket: (
-        socket: WebSocket,
-        token: string,
-      ) => Promise<RegisteredWebsocket>;
-      replaceWebsocket: (
+      createDuckDB: typeof createDuckDB;
+      bundle: {
+        mainModule: string;
+        mainWorker: string;
+        pthreadWorker: string | null;
+      };
+      connectN6kSocket: typeof connectN6kSocket;
+      adoptWebsocket: (conn: N6kSocket) => void;
+      // connectN6kSocket + adoptWebsocket into this page's instance; records catalogsChanged.
+      register: (socket: WebSocket, token: string) => Promise<N6kSocket>;
+      replace: (
         wsId: string,
         socket: WebSocket,
         token: string,
@@ -106,7 +112,7 @@ declare global {
       openRings: () => Promise<number>;
       // Polls until at most `target` rings are open, or 3s pass; returns the last count. A free is asynchronous.
       settleRings: (target: number) => Promise<number>;
-      // Every onCatalogsChanged call, in order.
+      // Every onCatalogsChanged call on a register()ed socket, in order.
       catalogsChanged: { wsId: string; catalogs: string[] }[];
       // Every onInvalidated call, in order.
       invalidated: { catalog: string; schemas: string[] }[];
@@ -139,22 +145,13 @@ async function boot(): Promise<void> {
       };
   const catalogsChanged: { wsId: string; catalogs: string[] }[] = [];
   const invalidated: { catalog: string; schemas: string[] }[] = [];
-  const {
-    db,
-    conn,
-    reconnect,
-    registerWebsocket,
-    replaceWebsocket,
-    listCatalogs,
-  } = await createDuckDB({
+  const { db, conn, reconnect, adoptWebsocket } = await createDuckDB({
     bundle,
     // Open the coi bundle single-threaded so LOAD/dlopen doesn't deadlock
     // against parked scheduler pthreads.
     maximumThreads: coi ? 1 : undefined,
     extensionRepository: globalThis.location.origin,
     onStatus: (catalog, status) => globalThis.__n6kOnStatus?.(catalog, status),
-    onCatalogsChanged: (wsId, catalogs) =>
-      catalogsChanged.push({ wsId, catalogs }),
     onInvalidated: (catalog, schemas) => invalidated.push({ catalog, schemas }),
   });
   // After createDuckDB's LOAD: see CreateDuckDBOptions.maximumThreads.
@@ -219,6 +216,13 @@ async function boot(): Promise<void> {
     return open;
   };
 
+  const sockets = new Map<string, N6kSocket>();
+  const socketOf = (wsId: string): N6kSocket => {
+    const s = sockets.get(wsId);
+    if (!s) throw new Error(`n6k: unknown wsId ${wsId}`);
+    return s;
+  };
+
   globalThis.__n6kConnect = createWasmConnect(db);
   globalThis.__n6kTest = {
     serverUrl,
@@ -230,9 +234,21 @@ async function boot(): Promise<void> {
     parseSqlTables,
     withLease,
     unpackFrame,
-    registerWebsocket,
-    replaceWebsocket,
-    listCatalogs,
+    createDuckDB,
+    bundle,
+    connectN6kSocket,
+    adoptWebsocket,
+    register: async (socket, token) => {
+      const s = await connectN6kSocket(socket, token);
+      s.onCatalogsChanged((catalogs) =>
+        catalogsChanged.push({ wsId: s.wsId, catalogs }),
+      );
+      adoptWebsocket(s);
+      sockets.set(s.wsId, s);
+      return s;
+    },
+    replace: (wsId, socket, token) => socketOf(wsId).replace(socket, token),
+    listCatalogs: async (wsId) => socketOf(wsId).listCatalogs(),
     reconnect,
     openRings,
     settleRings: async (target: number): Promise<number> => {

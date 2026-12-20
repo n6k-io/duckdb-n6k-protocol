@@ -1,5 +1,6 @@
 import * as duckdb from "@duckdb/duckdb-wasm";
 import { openN6kControl } from "../../n6k-control";
+import { connectN6kSocket } from "../../n6k-socket";
 import type { WsStatus } from "../../types";
 
 declare global {
@@ -34,7 +35,9 @@ declare global {
     const serverUrl = globalThis.__n6kServerUrl ?? "n6k://localhost:8099";
     const host = new URL(serverUrl.replace(/^n6k:/, "ws:")).host;
     const ws = new WebSocket(`ws://${host}/ws?catalog=page_db`);
-    const { wsId } = await control.registerWebsocket(ws, "");
+    const sock = await connectN6kSocket(ws, "");
+    control.adoptWebsocket(sock);
+    const { wsId } = sock;
     await conn.query(`ATTACH '' AS page_db (TYPE n6k, CONNECTION '${wsId}')`);
     const r = await conn.query(
       "SELECT id, name FROM page_db.main.users ORDER BY id LIMIT 2",

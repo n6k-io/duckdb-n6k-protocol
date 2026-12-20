@@ -1,10 +1,13 @@
 export {
   openN6kControl,
-  HelloRefusedError,
   type N6kControl,
   type N6kControlOptions,
-  type RegisteredWebsocket,
 } from "./n6k-control";
+export {
+  connectN6kSocket,
+  HelloRefusedError,
+  type N6kSocket,
+} from "./n6k-socket";
 export {
   JsonRpcError,
   type JsonRpcCallOptions,
