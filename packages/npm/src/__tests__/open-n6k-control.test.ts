@@ -7,7 +7,7 @@ const ENTRY = path.join(import.meta.dir, "conftest/open-n6k-control-entry.ts");
 
 describeCoi("openN6kControl on a caller-owned duckdb-wasm worker", () => {
   test.if(backendName === "browser-threads")(
-    "registerWebsocket + ATTACH CONNECTION + query, onStatus fires",
+    "connectN6kSocket + adoptWebsocket + ATTACH CONNECTION + query, onStatus fires",
     async () => {
       const { setupBrowserDuckdb } = await import("./conftest/browser-harness");
       const h = await setupBrowserDuckdb({ bundle: "coi", entry: ENTRY });

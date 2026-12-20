@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { HelloRefusedError } from "../../n6k-control";
+import { HelloRefusedError } from "../../n6k-socket";
 import { CAP_ATTACHED_INVALIDATIONS, FT, OP } from "../../protocol-generated";
 import { ComputeSession } from "../compute-session";
 import type { Source } from "../types";

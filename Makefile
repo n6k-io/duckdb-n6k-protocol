@@ -107,3 +107,7 @@ protocol-check:
 .PHONY: tags
 tags:
 	@scripts/tag_release.sh
+
+.PHONY: patch minor major
+patch minor major:
+	@python3 scripts/bump_version.py $@

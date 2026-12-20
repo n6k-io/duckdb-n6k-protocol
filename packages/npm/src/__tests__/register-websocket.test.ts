@@ -15,7 +15,7 @@ const TIMEOUT = 30_000;
 
 // App-supplied WebSockets are registered with the in-page driver, so sockets are
 // created and asserted on in-page. PUSH interleaves node-side server calls.
-describeCoi("registerWebsocket [browser coi]", () => {
+describeCoi("connectN6kSocket + adoptWebsocket [browser coi]", () => {
   let h: BrowserHarness;
   let seq = 0;
 
@@ -34,7 +34,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
       const rows = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         try {
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
@@ -60,13 +60,13 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "registerWebsocket waits out FT_HELLO_PENDING from a slow authenticate",
+    "connectN6kSocket waits out FT_HELLO_PENDING from a slow authenticate",
     async () => {
       const rows = await h.page.evaluate(async () => {
         const t = globalThis.__n6kTest!;
         const cat = "slowauth_6000";
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         try {
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
@@ -95,7 +95,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         ws.addEventListener("message", (ev) => {
           if (ev.data instanceof ArrayBuffer) appSawBinary++;
         });
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         try {
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
@@ -120,7 +120,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
       const n = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(t.wsUrl);
-        await t.registerWebsocket(ws, "");
+        await t.register(ws, "");
         const c = await t.connect();
         const url = t.wsUrl.replace(/^ws/, "n6k").replace(/\/ws$/, "");
         try {
@@ -149,7 +149,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         const t = globalThis.__n6kTest!;
         const query = `?catalog=${cat}&pad=${"x".repeat(600)}`;
         const ws = new WebSocket(`${t.wsUrl}${query}`);
-        await t.registerWebsocket(ws, "");
+        await t.register(ws, "");
         const c = await t.connect();
         const url = t.wsUrl.replace(/^ws/, "n6k").replace(/\/ws$/, "");
         try {
@@ -177,7 +177,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         const t = globalThis.__n6kTest!;
         const baseline = await t.openRings();
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         try {
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
@@ -308,7 +308,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
       const res = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         try {
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
@@ -328,20 +328,20 @@ describeCoi("registerWebsocket [browser coi]", () => {
           ws.close();
         }
       }, name("wsnoreconnect"));
-      expect(res.error).toContain("replaceWebsocket");
+      expect(res.error).toContain("N6kSocket.replace");
       expect(res.n).toBe(3);
     },
     TIMEOUT,
   );
 
   test(
-    "a query on a closed registered socket fails fast, leaks no ring, and replaceWebsocket recovers",
+    "a query on a closed registered socket fails fast, leaks no ring, and N6kSocket.replace recovers",
     async () => {
       const res = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const baseline = await t.openRings();
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         const count = async (): Promise<number> => {
           const r = await c.query(
@@ -366,7 +366,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
           }
           const openWhileDown = await t.openRings();
           ws2 = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-          await t.replaceWebsocket(id, ws2, "");
+          await t.replace(id, ws2, "");
           return { failures, baseline, openWhileDown, after: await count() };
         } finally {
           await c.query(`DETACH ${cat}`).catch(() => {});
@@ -385,12 +385,12 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "replaceWebsocket rebinds a live catalog without DETACH/ATTACH, even mid-request",
+    "N6kSocket.replace rebinds a live catalog without DETACH/ATTACH, even mid-request",
     async () => {
       const counts = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         const count = async (): Promise<number> => {
           const r = await c.query(
@@ -405,7 +405,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
           const inflight = count().catch(() => -1);
           ws.close();
           ws2 = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-          await t.replaceWebsocket(id, ws2, "");
+          await t.replace(id, ws2, "");
           await inflight;
           const after = await count();
           return { before, after };
@@ -431,7 +431,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         async ({ cat, wsUrlCatalog }) => {
           const t = globalThis.__n6kTest!;
           const ws = new WebSocket(wsUrlCatalog);
-          const { wsId: id } = await t.registerWebsocket(ws, "");
+          const { wsId: id } = await t.register(ws, "");
           const c = await t.connect();
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
           await c.query(`SELECT id FROM ${cat}.main.users`);
@@ -510,7 +510,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "a bad token on /auth rejects registerWebsocket",
+    "a bad token on /auth rejects connectN6kSocket",
     async () => {
       const refused = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
@@ -518,7 +518,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
           `${t.wsUrl.replace(/\/ws$/, "/auth/ws")}?catalog=${cat}`,
         );
         try {
-          await t.registerWebsocket(ws, "wrong-token");
+          await t.register(ws, "wrong-token");
           return { message: "resolved", name: "", exceptionType: "" };
         } catch (error) {
           const e = error as Error & { exceptionType?: string };
@@ -546,7 +546,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         const ws = new WebSocket(
           `${t.wsUrl.replace(/\/ws$/, "/auth/ws")}?catalog=${cat}`,
         );
-        const { wsId: id } = await t.registerWebsocket(ws, "n6k-test-token");
+        const { wsId: id } = await t.register(ws, "n6k-test-token");
         const c = await t.connect();
         try {
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
@@ -566,13 +566,13 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "a refused replaceWebsocket keeps the live binding",
+    "a refused N6kSocket.replace keeps the live binding",
     async () => {
       const result = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const authUrl = `${t.wsUrl.replace(/\/ws$/, "/auth/ws")}?catalog=${cat}`;
         const ws = new WebSocket(authUrl);
-        const { wsId: id } = await t.registerWebsocket(ws, "n6k-test-token");
+        const { wsId: id } = await t.register(ws, "n6k-test-token");
         const c = await t.connect();
         const ws2 = new WebSocket(authUrl);
         const count = async (): Promise<number> => {
@@ -585,7 +585,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
           let message = "resolved";
           try {
-            await t.replaceWebsocket(id, ws2, "wrong-token");
+            await t.replace(id, ws2, "wrong-token");
           } catch (error) {
             message = String(error);
           }
@@ -604,7 +604,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "registerWebsocket on a closed socket rejects",
+    "connectN6kSocket on a closed socket rejects",
     async () => {
       const message = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
@@ -614,7 +614,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
           ws.addEventListener("close", resolve, { once: true });
         });
         try {
-          await t.registerWebsocket(ws, "");
+          await t.register(ws, "");
           return "resolved";
         } catch (error) {
           return String(error);
@@ -631,7 +631,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
       const message = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         try {
           await c.query(
@@ -661,7 +661,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
           const ws = new WebSocket(
             `${t.wsUrl.replace(/\/ws$/, "/tuned/ws")}?catalogs=${a},${b}`,
           );
-          const { wsId: id } = await t.registerWebsocket(ws, "");
+          const { wsId: id } = await t.register(ws, "");
           const c = await t.connect();
           const marker = async (cat: string): Promise<string> => {
             const r = await c.query(`SELECT catalog FROM ${cat}.main.marker`);
@@ -701,8 +701,8 @@ describeCoi("registerWebsocket [browser coi]", () => {
           );
           const pending = new WebSocket(`${t.wsUrl}?catalog=slowopen_5000`);
           try {
-            const { wsId: tunedId } = await t.registerWebsocket(tuned, "");
-            const { wsId: pendingId } = await t.registerWebsocket(pending, "");
+            const { wsId: tunedId } = await t.register(tuned, "");
+            const { wsId: pendingId } = await t.register(pending, "");
             return {
               tuned: await t.listCatalogs(tunedId),
               pending: await t.listCatalogs(pendingId),
@@ -727,7 +727,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
       const res = await h.page.evaluate(async (a: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(`${t.wsUrl}?catalog=${a}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const { wsId: id } = await t.register(ws, "");
         const c = await t.connect();
         try {
           await c.query(`ATTACH '' AS ${a} (TYPE n6k, CONNECTION '${id}')`);
@@ -757,28 +757,21 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "listCatalogs rejects for an unknown wsId and for a closed socket",
+    "listCatalogs rejects for a closed socket",
     async () => {
       const a = name("wslistclose");
-      const res = await h.page.evaluate(async (a: string) => {
+      const afterClose = await h.page.evaluate(async (a: string) => {
         const t = globalThis.__n6kTest!;
-        const unknown = await t
-          .listCatalogs("ext_nope")
-          .then(() => "resolved", String);
         const ws = new WebSocket(`${t.wsUrl}?catalog=${a}`);
-        const { wsId: id } = await t.registerWebsocket(ws, "");
+        const s = await t.connectN6kSocket(ws, "");
         const closed = new Promise((r) =>
           ws.addEventListener("close", r, { once: true }),
         );
         ws.close();
         await closed;
-        const afterClose = await t
-          .listCatalogs(id)
-          .then(() => "resolved", String);
-        return { unknown, afterClose };
+        return s.listCatalogs().then(() => "resolved", String);
       }, a);
-      expect(res.unknown).toContain("unknown wsId");
-      expect(res.afterClose).toContain("not open");
+      expect(afterClose).toContain("not open");
     },
     TIMEOUT,
   );
@@ -794,7 +787,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
           `${t.wsUrl.replace(/\/ws$/, "/tuned/ws")}?catalogs=${a}`,
         );
         (globalThis as unknown as { __ccWs: WebSocket }).__ccWs = ws;
-        const { wsId } = await t.registerWebsocket(ws, "");
+        const { wsId } = await t.register(ws, "");
         return wsId;
       }, a);
 
@@ -873,7 +866,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         if (wsUrlCatalog) {
           const ws = new WebSocket(wsUrlCatalog);
           (globalThis as unknown as { __invWs: WebSocket }).__invWs = ws;
-          const { wsId: id } = await t.registerWebsocket(ws, "");
+          const { wsId: id } = await t.register(ws, "");
           await c.query(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${id}')`);
         } else {
           await c.query(`ATTACH '${t.serverUrl}' AS ${cat} (TYPE n6k)`);
@@ -951,7 +944,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
             }
             send(data);
           };
-          const { wsId: id } = await t.registerWebsocket(ws, "");
+          const { wsId: id } = await t.register(ws, "");
           const c = await t.connect();
           try {
             await c.query(`ATTACH '' AS ${a} (TYPE n6k, CONNECTION '${id}')`);
@@ -981,7 +974,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         const ws = new WebSocket(
           `${t.wsUrl.replace(/\/ws$/, "/rpc/ws")}?catalog=${cat}`,
         );
-        const s = await t.registerWebsocket(ws, "");
+        const s = await t.register(ws, "");
         try {
           const echoed = await s.rpc.call("echo", { x: { a: [1, "b"] } });
           const error = await s.rpc.call("fail").then(
@@ -1030,14 +1023,14 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "rpc: a notification the server sends before any call reaches a handler added after registerWebsocket",
+    "rpc: a notification the server sends before any call reaches a handler added after connectN6kSocket",
     async () => {
       const welcome = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(
           `${t.wsUrl.replace(/\/ws$/, "/rpc/ws")}?catalog=${cat}`,
         );
-        const s = await t.registerWebsocket(ws, "");
+        const s = await t.register(ws, "");
         try {
           return await new Promise<unknown>((resolve) => {
             const off = s.rpc.on("welcome", (params) => {
@@ -1061,7 +1054,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
       const message = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const ws = new WebSocket(`${t.wsUrl}?catalog=${cat}`);
-        const s = await t.registerWebsocket(ws, "");
+        const s = await t.register(ws, "");
         try {
           return typeof s.rpc;
         } catch (error) {
@@ -1077,20 +1070,20 @@ describeCoi("registerWebsocket [browser coi]", () => {
   );
 
   test(
-    "rpc: survives replaceWebsocket and the last DETACH; close() stops it",
+    "rpc: survives N6kSocket.replace and the last DETACH; close() stops it",
     async () => {
       const res = await h.page.evaluate(async (cat: string) => {
         const t = globalThis.__n6kTest!;
         const url = `${t.wsUrl.replace(/\/ws$/, "/rpc/ws")}?catalog=${cat}`;
         const ws = new WebSocket(url);
-        const s = await t.registerWebsocket(ws, "");
+        const s = await t.register(ws, "");
         const c = await t.connect();
         const ws2 = new WebSocket(url);
         try {
           await c.query(
             `ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${s.wsId}')`,
           );
-          await t.replaceWebsocket(s.wsId, ws2, "");
+          await t.replace(s.wsId, ws2, "");
           const afterReplace = await s.rpc.call("echo", { x: 1 });
           await c.query(`DETACH ${cat}`);
           const afterDetach = await s.rpc.call("echo", { x: 2 });
@@ -1120,7 +1113,7 @@ describeCoi("registerWebsocket [browser coi]", () => {
         const ws = new WebSocket(
           `${t.wsUrl.replace(/\/ws$/, "/rpc/ws")}?catalog=${cat}`,
         );
-        const s = await t.registerWebsocket(ws, "");
+        const s = await t.register(ws, "");
         try {
           const closed = new Promise((resolve) =>
             ws.addEventListener("close", resolve, { once: true }),
@@ -1135,6 +1128,149 @@ describeCoi("registerWebsocket [browser coi]", () => {
         }
       }, name("rpcclosed"));
       expect(message).toContain("not open");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "connectN6kSocket: rpc and listCatalogs work before any adopt",
+    async () => {
+      const res = await h.page.evaluate(async (cat: string) => {
+        const t = globalThis.__n6kTest!;
+        const ws = new WebSocket(
+          `${t.wsUrl.replace(/\/ws$/, "/rpc/ws")}?catalog=${cat}`,
+        );
+        const s = await t.connectN6kSocket(ws, "");
+        try {
+          return {
+            echoed: await s.rpc.call("echo", { x: 7 }),
+            catalogs: await s.listCatalogs(),
+          };
+        } finally {
+          s.close();
+          ws.close();
+        }
+      }, name("preadopt"));
+      expect(res.echoed).toBe(7);
+      expect(res.catalogs.length).toBeGreaterThan(0);
+    },
+    TIMEOUT,
+  );
+
+  test("adopt into a later instance; dispose keeps rpc; re-adopt into another instance; double adopt throws", async () => {
+    const res = await h.page.evaluate(async (cat: string) => {
+      const t = globalThis.__n6kTest!;
+      const ws = new WebSocket(
+        `${t.wsUrl.replace(/\/ws$/, "/rpc/ws")}?catalog=${cat}`,
+      );
+      const s = await t.connectN6kSocket(ws, "");
+      const count = async (q: (sql: string) => Promise<unknown>) => {
+        await q(`ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${s.wsId}')`);
+        const r = (await q(`SELECT count(*) AS n FROM ${cat}.main.users`)) as {
+          toArray: () => { toJSON: () => { n: unknown } }[];
+        };
+        const n = Number(r.toArray()[0]!.toJSON().n);
+        await q(`DETACH ${cat}`);
+        return n;
+      };
+      const later = await t.createDuckDB({
+        bundle: t.bundle,
+        maximumThreads: 1,
+        extensionRepository: globalThis.location.origin,
+      });
+      let nLater: number;
+      try {
+        later.adoptWebsocket(s);
+        nLater = await count((sql) => later.conn.query(sql));
+      } finally {
+        await later.dispose();
+      }
+      const afterDispose = await s.rpc.call("echo", { x: 1 });
+      t.adoptWebsocket(s);
+      const c = await t.connect();
+      try {
+        const nPage = await count((sql) => c.query(sql));
+        let twice = "";
+        try {
+          t.adoptWebsocket(s);
+        } catch (error) {
+          twice = String(error);
+        }
+        return { nLater, afterDispose, nPage, twice };
+      } finally {
+        await c.close();
+        s.close();
+        ws.close();
+      }
+    }, name("lateadopt"));
+    expect(res.nLater).toBe(3);
+    expect(res.afterDispose).toBe(1);
+    expect(res.nPage).toBe(3);
+    expect(res.twice).toContain("already adopted");
+  }, 60_000);
+
+  test(
+    "N6kSocket.replace before adopt: the adopted socket serves queries",
+    async () => {
+      const n = await h.page.evaluate(async (cat: string) => {
+        const t = globalThis.__n6kTest!;
+        const url = `${t.wsUrl}?catalog=${cat}`;
+        const ws = new WebSocket(url);
+        const s = await t.connectN6kSocket(ws, "");
+        const closed = new Promise((r) =>
+          ws.addEventListener("close", r, { once: true }),
+        );
+        ws.close();
+        await closed;
+        const ws2 = new WebSocket(url);
+        await s.replace(ws2, "");
+        t.adoptWebsocket(s);
+        const c = await t.connect();
+        try {
+          await c.query(
+            `ATTACH '' AS ${cat} (TYPE n6k, CONNECTION '${s.wsId}')`,
+          );
+          const r = await c.query(
+            `SELECT count(*) AS n FROM ${cat}.main.users`,
+          );
+          return Number(r.toArray()[0]!.toJSON().n);
+        } finally {
+          await c.query(`DETACH ${cat}`).catch(() => {});
+          await c.close();
+          s.close();
+          ws2.close();
+        }
+      }, name("prereplace"));
+      expect(n).toBe(3);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "close() before adopt: adopt throws and rpc stops",
+    async () => {
+      const res = await h.page.evaluate(async (cat: string) => {
+        const t = globalThis.__n6kTest!;
+        const ws = new WebSocket(
+          `${t.wsUrl.replace(/\/ws$/, "/rpc/ws")}?catalog=${cat}`,
+        );
+        const s = await t.connectN6kSocket(ws, "");
+        s.close();
+        s.close();
+        let adopt = "";
+        try {
+          t.adoptWebsocket(s);
+        } catch (error) {
+          adopt = String(error);
+        }
+        const call = await s.rpc
+          .call("echo", { x: 1 }, { timeoutMs: 500 })
+          .then(String, String);
+        ws.close();
+        return { adopt, call };
+      }, name("preclose"));
+      expect(res.adopt).toContain("closed");
+      expect(res.call).toContain("no reply");
     },
     TIMEOUT,
   );

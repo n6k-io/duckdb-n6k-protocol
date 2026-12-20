@@ -1,9 +1,6 @@
 import type * as duckdb from "@duckdb/duckdb-wasm";
-import {
-  openN6kControl,
-  type N6kControl,
-  type RegisteredWebsocket,
-} from "./n6k-control";
+import { openN6kControl, type N6kControl } from "./n6k-control";
+import type { N6kSocket } from "./n6k-socket";
 import { logger as log, stopwatch } from "./logger";
 
 import type { WsStatus } from "./types";
@@ -18,8 +15,6 @@ export type CreateDuckDBOptions = {
   maximumThreads?: number;
   extensionRepository?: string;
   onStatus?: (catalog: string, status: WsStatus) => void;
-  // The server added or removed catalogs on a registered wsId; `catalogs` is the full new list.
-  onCatalogsChanged?: (wsId: string, catalogs: string[]) => void;
   // The server invalidated `schemas` of an attached catalog (e.g. it swapped the catalog); cached reads are stale.
   onInvalidated?: (catalog: string, schemas: string[]) => void;
 };
@@ -94,18 +89,8 @@ export type DuckDBInstance = {
   db: duckdb.AsyncDuckDB;
   conn: duckdb.AsyncDuckDBConnection;
   reconnect: (catalog: string) => void;
-  registerWebsocket: (
-    socket: WebSocket,
-    token: string,
-  ) => Promise<RegisteredWebsocket>;
-  // Swap the socket behind a wsId; rebinds an attached catalog without DETACH/ATTACH.
-  replaceWebsocket: (
-    wsId: string,
-    socket: WebSocket,
-    token: string,
-  ) => Promise<void>;
-  // Catalog names the server serves on a registered wsId.
-  listCatalogs: (wsId: string) => Promise<string[]>;
+  // Bridge a connectN6kSocket socket into this DuckDB; see N6kControl.adoptWebsocket.
+  adoptWebsocket: (conn: N6kSocket) => void;
   // Terminates the duckdb worker and its pthreads. Idempotent.
   dispose: () => Promise<void>;
 };
@@ -215,7 +200,6 @@ export async function createDuckDB(
     control = await openN6kControl(worker, {
       instanceId: id,
       onStatus: opts.onStatus,
-      onCatalogsChanged: opts.onCatalogsChanged,
       onInvalidated: opts.onInvalidated,
     });
 
@@ -224,9 +208,7 @@ export async function createDuckDB(
       db,
       conn,
       reconnect: control.reconnect,
-      registerWebsocket: control.registerWebsocket,
-      replaceWebsocket: control.replaceWebsocket,
-      listCatalogs: control.listCatalogs,
+      adoptWebsocket: control.adoptWebsocket,
       dispose,
     };
   }

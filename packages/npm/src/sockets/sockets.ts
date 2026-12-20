@@ -1,19 +1,13 @@
-import { HelloRefusedError, type RegisteredWebsocket } from "../n6k-control";
+import {
+  connectN6kSocket,
+  HelloRefusedError,
+  type N6kSocket,
+} from "../n6k-socket";
 import { logger as log } from "../logger";
 
 export type SocketToken = string | (() => string | Promise<string>);
 
 export type SocketSpec = { connect: () => WebSocket; token: SocketToken };
-
-export type Register = (
-  socket: WebSocket,
-  token: string,
-) => Promise<RegisteredWebsocket>;
-export type Replace = (
-  wsId: string,
-  socket: WebSocket,
-  token: string,
-) => Promise<void>;
 
 export const MIN_BACKOFF_MS = 500;
 export const MAX_BACKOFF_MS = 30_000;
@@ -27,7 +21,7 @@ function messageOf(error: unknown): string {
 }
 
 export type Callbacks = {
-  registered: (name: string, reg: RegisteredWebsocket) => void;
+  registered: (name: string, conn: N6kSocket) => void;
   failed: (name: string, message: string) => void;
   recovered: (name: string) => void;
   released: (name: string) => void;
@@ -36,13 +30,11 @@ export type Callbacks = {
 export function runConnectSocket(
   name: string,
   spec: SocketSpec,
-  register: Register,
-  replace: Replace,
   cb: Callbacks,
 ): () => void {
   let disposed = false;
   let ws: WebSocket | null = null;
-  let reg: RegisteredWebsocket | null = null;
+  let reg: N6kSocket | null = null;
   let delay = MIN_BACKOFF_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -73,10 +65,10 @@ export function runConnectSocket(
     try {
       const t = await resolveToken(spec.token);
       if (reg) {
-        await replace(reg.wsId, next, t);
+        await reg.replace(next, t);
         cb.recovered(name);
       } else {
-        const r = await register(next, t);
+        const r = await connectN6kSocket(next, t);
         if (disposed) {
           r.close();
           return;
@@ -86,7 +78,7 @@ export function runConnectSocket(
       }
     } catch (error) {
       if (disposed) return;
-      log.error(`socket ${name}: register/replace failed:`, error);
+      log.error(`socket ${name}: connect/replace failed:`, error);
       if (!reg || error instanceof HelloRefusedError) {
         cb.failed(name, messageOf(error));
       }
@@ -117,12 +109,10 @@ export function runConnectSocket(
 
 export function startSockets(
   sockets: Record<string, SocketSpec>,
-  register: Register,
-  replace: Replace,
   cb: Callbacks,
 ): () => void {
   const stops = Object.entries(sockets).map(([name, spec]) =>
-    runConnectSocket(name, spec, register, replace, cb),
+    runConnectSocket(name, spec, cb),
   );
   return () => {
     for (const stop of stops) stop();
