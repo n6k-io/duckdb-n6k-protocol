@@ -232,16 +232,16 @@ export class ComputeSession {
   private refreshTimer: ReturnType<typeof setInterval> | undefined;
   private state: CatalogInputs;
   private readonly listeners = new Set<() => void>();
-  private readonly aliases: ReadonlySet<string>;
 
   constructor(
     private readonly compute: Compute,
     private readonly sources: readonly Source[],
     private readonly opts: ComputeSessionOptions = {},
   ) {
-    this.aliases = new Set(sources.map((s) => s.alias));
     this.state = {
-      invalidations: Object.fromEntries(sources.map((s) => [s.alias, 0])),
+      invalidations: Object.fromEntries(
+        [compute.catalog, ...sources.map((s) => s.alias)].map((c) => [c, 0]),
+      ),
       errors: {},
     };
   }
@@ -309,7 +309,7 @@ export class ComputeSession {
       this.backOff();
       throw error;
     }
-    if (this.connectedOnce) this.bump([...this.aliases]);
+    if (this.connectedOnce) this.bump(Object.keys(this.state.invalidations));
     this.connectedOnce = true;
     this.delay = 0;
     this.retryAt = 0;
@@ -432,15 +432,15 @@ export class ComputeSession {
 
   private onPush(h: FrameHeader): void {
     if (h.op !== OP.CATALOG_INVALIDATED) return;
-    if (typeof h.catalog === "string" && this.aliases.has(h.catalog)) {
-      this.bump([h.catalog]);
-    }
+    this.bump([
+      typeof h.catalog === "string" ? h.catalog : this.compute.catalog,
+    ]);
   }
 
-  private bump(aliases: string[]): void {
+  private bump(catalogs: string[]): void {
     const invalidations = { ...this.state.invalidations };
-    for (const alias of aliases)
-      invalidations[alias] = (invalidations[alias] ?? 0) + 1;
+    for (const catalog of catalogs)
+      invalidations[catalog] = (invalidations[catalog] ?? 0) + 1;
     this.update({ ...this.state, invalidations });
   }
 

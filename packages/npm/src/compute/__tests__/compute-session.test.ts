@@ -181,17 +181,31 @@ describe("ComputeSession while connected", () => {
     ]);
   });
 
-  it("bumps only the alias a tagged invalidation names", async () => {
+  it("bumps the catalog an invalidation names, or the compute catalog when it names none", async () => {
     const other: Source = { alias: "other", url: "n6k://o:1", catalog: "y" };
     const s = start([up, other]);
     await s.open();
     let changes = 0;
     s.subscribe(() => changes++);
     pushInvalidation({});
-    pushInvalidation({ catalog: "nobody" });
+    pushInvalidation({ catalog: "unlisted" });
     pushInvalidation({ catalog: "up" });
-    await until(() => changes === 1, "one change");
-    expect(s.inputs().invalidations).toEqual({ up: 1, other: 0 });
+    await until(() => changes === 3, "three changes");
+    expect(s.inputs().invalidations).toEqual({
+      cmp: 1,
+      unlisted: 1,
+      up: 1,
+      other: 0,
+    });
+  });
+
+  it("bumps the compute catalog on a reconnect with no sources", async () => {
+    const s = start([]);
+    await s.open();
+    fake.dropAll();
+    await Bun.sleep(30);
+    await s.exec("after");
+    expect(s.inputs().invalidations).toEqual({ cmp: 1 });
   });
 
   it("fails in-flight requests on a drop, then reconnects and bumps every alias", async () => {
@@ -208,7 +222,7 @@ describe("ComputeSession while connected", () => {
     expect(fake.connections).toBe(2);
     expect(fake.sentOf(FT.HELLO)).toHaveLength(2);
     expect(fake.execs.at(-1)).toBe("after");
-    expect(s.inputs().invalidations).toEqual({ up: 1 });
+    expect(s.inputs().invalidations).toEqual({ cmp: 1, up: 1 });
   });
 
   it("fails pending requests on dispose", async () => {

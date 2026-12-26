@@ -22,6 +22,12 @@ describe("catalogStatesOf", () => {
     ).toEqual({ a: { version: "2" } });
   });
 
+  it("lists an invalidated catalog that is not an alias", () => {
+    expect(
+      catalogStatesOf(["a"], { ...base, invalidations: { b: 1 } }),
+    ).toEqual({ a: { version: "0" }, b: { version: "1" } });
+  });
+
   it("carries the alias's error", () => {
     expect(catalogStatesOf(["a"], { ...base, errors: { a: "boom" } })).toEqual({
       a: { version: "0", error: "boom" },
