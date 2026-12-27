@@ -6,6 +6,7 @@ import {
   type N6kMetadataFns,
 } from "../n6k-duckdb";
 import type { DatabaseSpec } from "../attach/database-spec";
+import type { JsonRpcClient } from "../jsonrpc";
 import type { SocketSpec } from "../sockets/sockets";
 import { createComputeDuckDB } from "./compute-duckdb";
 import { ComputeSession } from "./compute-session";
@@ -22,6 +23,8 @@ export type OpenedDuckDB = {
   connect: () => Promise<ConnectionLike>;
   metadataFns: N6kMetadataFns;
   path: "browser" | "compute";
+  // JSON-RPC on the compute socket; undefined on the browser path or when the server did not grant `jsonrpc`.
+  rpc?: JsonRpcClient;
   dispose: () => Promise<void>;
 };
 
@@ -90,7 +93,7 @@ async function openCompute(
     session,
     opts.sources.map((s) => s.alias),
   );
-  return { ...db, path: "compute" };
+  return { ...db, path: "compute", rpc: session.rpc };
 }
 
 export async function openWith(

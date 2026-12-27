@@ -528,7 +528,8 @@ register(
 # Per-connection knobs `register()` has no room for, so this route calls `serve_ws`
 # itself:
 #
-#     ?catalogs=db,other     serve several catalogs on one socket (multiplexed by `ns`)
+#     ?catalogs=db,other     serve several catalogs on one socket (multiplexed by `ns`);
+#                            empty serves none
 #     ?ping_interval_ms=200  override the keepalive, which is otherwise process-wide
 #                            ($N6K_PING_INTERVAL) and far too slow to assert on
 #     ?require_token=secret  the token the client's FT_HELLO must carry
@@ -538,18 +539,18 @@ register(
 
 
 def _parse_catalogs(raw: Optional[str]) -> list[str]:
-    """Catalog names from `?catalogs=`, defaulting to the fixture catalog.
+    """Catalog names from `?catalogs=`: the fixture catalog when absent, none when empty.
 
     Interpolated as SQL identifiers when the prelude runs, so anything but a bare
     alphanumeric name is refused here rather than passed along.
     """
-    names = [n.strip() for n in (raw or "db").split(",") if n.strip()]
+    names = [n.strip() for n in ("db" if raw is None else raw).split(",") if n.strip()]
     for name in names:
         if not name.replace("_", "").isalnum():
             raise ValueError(f"invalid catalog name {name!r}")
     if len(set(names)) != len(names):
         raise ValueError("duplicate catalog name")
-    return names or ["db"]
+    return names
 
 
 def _parse_ping_interval_ms(raw: Optional[str]) -> Optional[int]:

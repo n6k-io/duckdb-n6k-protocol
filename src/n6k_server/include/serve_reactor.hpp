@@ -412,10 +412,10 @@ public:
 	// nothing. Safe to call from any thread.
 	int NotifyInvalidate(const std::string &catalog, const std::vector<std::string> &schemas);
 
-	// Push OP_CATALOG_INVALIDATED tagged with `catalog` on this socket's lowest open ns. `catalog` is not checked
-	// against the sessions' catalogs: a client that has one open under the same name receives a tagged push, which
-	// it does not apply to that session. Returns 1 if pushed; 0 when the socket was not granted
-	// CAP_ATTACHED_INVALIDATIONS, has no open session, or `schemas` is empty. Safe to call from any thread.
+	// Push OP_CATALOG_INVALIDATED tagged with `catalog` on this socket's lowest open ns, or with no ns when it has
+	// no open session. `catalog` is not checked against the sessions' catalogs: a client that has one open under the
+	// same name receives a tagged push, which it does not apply to that session. Returns 1 if pushed; 0 when the
+	// socket was not granted CAP_ATTACHED_INVALIDATIONS or `schemas` is empty. Safe to call from any thread.
 	int NotifyAttachedInvalidate(const std::string &catalog, const std::vector<std::string> &schemas);
 
 	// A plan on `link`'s session names `catalog`. Throws unless a session on this connection has it

@@ -179,6 +179,7 @@ describe("compute leases", () => {
       "bad",
     ]).metadataFns;
     expect(catalogs.getSnapshot()).toEqual({
+      cmp: { version: "0" },
       up: { version: "0" },
       bad: { version: "0", error: "n6k compute: InvalidInputException: nope" },
     });

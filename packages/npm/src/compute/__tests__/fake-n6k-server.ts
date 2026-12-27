@@ -2,6 +2,7 @@ import type { Server, ServerWebSocket } from "bun";
 import { RecordBatchStreamWriter, type Table } from "apache-arrow";
 import {
   CAP_ATTACHED_INVALIDATIONS,
+  CAP_JSONRPC,
   FT,
   N6K_PROTOCOL_VERSION,
   OP,
@@ -28,6 +29,8 @@ export type FakeOptions = {
   maxConcurrentReqs?: number;
   defaultBatchCredits?: number;
   grantAttachedInvalidations?: boolean;
+  // Grants `jsonrpc` and answers each text frame with what this returns, if anything.
+  onText?: (text: string) => string | undefined;
 };
 
 // Arrow stream bytes per IPC message: [schema, ...batches, eos].
@@ -80,7 +83,11 @@ export class FakeN6kServer {
           this.peers.delete(ws);
         },
         message: (ws, message) => {
-          if (typeof message === "string") return;
+          if (typeof message === "string") {
+            const answer = this.opts.onText?.(message);
+            if (answer !== undefined) ws.send(answer);
+            return;
+          }
           const frame = unpackFrame(new Uint8Array(message));
           this.received.push(frame);
           this.dispatch(ws, frame.header);
@@ -97,6 +104,14 @@ export class FakeN6kServer {
 
   push(header: FrameHeader): void {
     for (const peer of this.peers) peer.send(packFrame(header));
+  }
+
+  pushText(text: string): void {
+    for (const peer of this.peers) peer.send(text);
+  }
+
+  get openSockets(): number {
+    return this.peers.size;
   }
 
   dropAll(): void {
@@ -131,7 +146,11 @@ export class FakeN6kServer {
       case FT.HELLO: {
         const reply = this.reply(ws);
         if (this.opts.hello) return this.opts.hello(reply);
-        return ackHello(reply, this.opts.grantAttachedInvalidations ?? true);
+        return ackHello(
+          reply,
+          this.opts.grantAttachedInvalidations ?? true,
+          this.opts.onText !== undefined,
+        );
       }
       case FT.OPEN: {
         const reply = this.reply(ws, undefined, header.ns);
@@ -156,11 +175,14 @@ export class FakeN6kServer {
   }
 }
 
-export function ackHello(reply: Reply, grant = true): void {
+export function ackHello(reply: Reply, grant = true, jsonrpc = false): void {
   reply.send({
     t: FT.HELLO_ACK,
     protocol_version: N6K_PROTOCOL_VERSION,
-    capabilities: grant ? [CAP_ATTACHED_INVALIDATIONS] : [],
+    capabilities: [
+      ...(grant ? [CAP_ATTACHED_INVALIDATIONS] : []),
+      ...(jsonrpc ? [CAP_JSONRPC] : []),
+    ],
   });
 }
 

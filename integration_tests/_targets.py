@@ -193,7 +193,7 @@ def server_is_up(timeout: float = 2.0) -> bool:
 class WireClient:
     """A raw n6k protocol client: one request id space, frames in and out.
 
-    Wraps an open WebSocket whose session `ns` is already OPENed. Request ids are allocated
+    Wraps an open WebSocket whose session `ns` is already OPENed, or `ns` 0 for no session. Request ids are allocated
     monotonically from 1, matching the client contract (id 0 is reserved for the
     session-close CANCEL).
     """
@@ -209,7 +209,7 @@ class WireClient:
         for the ops that push rows (INSERT, RPC_TABLE), empty for everything else."""
         req_id = self._next_id
         self._next_id += 1
-        scope = {} if op == OP_CATALOG_LIST else {"ns": self.ns}
+        scope = {} if op == OP_CATALOG_LIST or self.ns == 0 else {"ns": self.ns}
         await self.ws.send(pack_frame({"t": FT_REQ, "id": req_id, "op": op, **scope, **args}, body))
         return req_id
 

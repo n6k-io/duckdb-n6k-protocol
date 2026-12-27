@@ -572,6 +572,55 @@ async def test_a_request_on_an_unopened_ns_errors() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("catalogs", ["", "db"])
+async def test_query_and_exec_run_without_a_session(catalogs: str) -> None:
+    async with websockets.connect(TUNED.ws_url(catalog=None, catalogs=catalogs)) as ws:
+        assert (await hello(ws))["t"] == FT_HELLO_ACK
+        client = WireClient(ws, ns=0)
+        listed = await client.request(OP_CATALOG_LIST)
+        assert listed[0][0]["catalogs"] == ([catalogs] if catalogs else [])
+        assert (await client.table(OP_QUERY, sql="SELECT 1 AS x")).to_pydict() == {"x": [1]}
+        assert (await client.table(OP_QUERY, sql="SELECT * FROM range(3)")).column(0).to_pylist() == [0, 1, 2]
+        for op, sql in ((OP_QUERY, "SELECT 1"), (OP_EXEC, "CREATE TEMP TABLE made (i INTEGER)")):
+            frames = await client.request(op, sql=sql)
+            assert frames[-1][0]["t"] == FT_RESP_END, frames[-1]
+            assert all("ns" not in header for header, _ in frames)
+
+
+@pytest.mark.asyncio
+async def test_a_query_without_a_session_is_paced_by_credits_and_cancelled() -> None:
+    async with websockets.connect(TUNED.ws_url(catalog=None, catalogs="")) as ws:
+        assert (await hello(ws))["t"] == FT_HELLO_ACK
+        req_id = await WireClient(ws, ns=0).send(OP_QUERY, sql="SELECT * FROM range(1000000000)")
+
+        async def chunks_until_parked() -> int:
+            chunks = 0
+            while True:
+                try:
+                    header, _ = unpack_frame(await asyncio.wait_for(ws.recv(), timeout=1.5))
+                except asyncio.TimeoutError:
+                    return chunks
+                assert header["t"] not in (FT_ERR, FT_RESP_END), header
+                chunks += header["t"] == FT_RESP_CHUNK
+
+        assert await chunks_until_parked() > 0
+        await ws.send(pack_frame({"t": FT_CREDIT, "id": req_id, "n": 2}))
+        assert await chunks_until_parked() == 2
+
+        await ws.send(pack_frame({"t": FT_CANCEL, "id": req_id}))
+        header, _ = unpack_frame(await asyncio.wait_for(ws.recv(), timeout=10.0))
+        assert header["t"] == FT_RESP_END and header.get("cancelled") is True, header
+
+
+@pytest.mark.asyncio
+async def test_a_catalog_op_without_a_session_errors() -> None:
+    async with websockets.connect(TUNED.ws_url(catalog=None, catalogs="")) as ws:
+        assert (await hello(ws))["t"] == FT_HELLO_ACK
+        err = await WireClient(ws, ns=0).error(OP_SCHEMA_LIST)
+        assert "unknown session ns=0" in err["exception_message"]
+
+
+@pytest.mark.asyncio
 async def test_unserved_catalog_is_refused() -> None:
     url = TUNED.ws_url(catalog=None, catalogs="db,other")
     async with websockets.connect(url) as ws:

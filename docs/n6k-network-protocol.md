@@ -74,9 +74,10 @@ the columns below list only the **other** header keys plus the body.
 the connection-scoped frames (`_NS_EXEMPT` in `protocol.py`). The
 client picks a distinct `ns` per catalog session on its `OPEN`, and the server
 stamps every session-scoped response with the same `ns` so the client can
-demultiplex. There is no default session: `ns` 0 (or absent) names no session,
-so a `REQ` without an OPENed `ns` gets `ERR` "unknown session ns=N; send FT_OPEN
-first". See [Sessions](#sessions).
+demultiplex. There is no default session: `ns` 0 (or absent) names no session.
+`QUERY` and `EXEC` run without one, and their `CREDIT`, `CANCEL` and responses
+then carry no `ns`. Any other `REQ` without an OPENed `ns` (except
+`CATALOG_LIST`) gets `ERR` "unknown session ns=N; send FT_OPEN first". See [Sessions](#sessions).
 
 | Value | Name | Direction | Header keys + body |
 |-------|------|-----------|--------------------|
@@ -236,7 +237,7 @@ missing capability is fatal. Each name is defined at exactly one level.
 | `crossing` | connect | [Links](#links) are implemented. |
 | `jsonrpc` | connect | Text frames carry JSON-RPC 2.0 requests the socket owner answers ([Text frames](#text-frames)). |
 | `mcp` | connect | Text frames carry an MCP session (implies `jsonrpc`). |
-| `attached_invalidations` | connect | When a catalog the server ATTACHed is invalidated by its own upstream, the server pushes `CATALOG_INVALIDATED {catalog, schemas}` once per socket, on its lowest open `ns`. `catalog` is the server's ATTACH alias; the schemas are that catalog's, not the `ns` session's. |
+| `attached_invalidations` | connect | When a catalog the server ATTACHed is invalidated by its own upstream, the server pushes `CATALOG_INVALIDATED {catalog, schemas}` once per socket, on its lowest open `ns`, or with no `ns` when no session is open. `catalog` is the server's ATTACH alias; the schemas are that catalog's, not the `ns` session's. |
 | `catalog_plans` | open | A plan on a link may name a table `[catalog, schema, table]`, for any catalog a session on this socket has open. |
 | `has_function` | open | `HAS_FUNCTION {name, args}` is implemented: `RESP_END {exists}` says whether the session's server has a scalar or aggregate function taking exactly those argument types, with no cast. A client without this capability treats every answer as no and keeps named function calls out of its plans. |
 | `schema_ddl` | open | `CREATE_SCHEMA` is implemented. A client without this capability refuses `CREATE SCHEMA`. |
@@ -441,6 +442,11 @@ Sessions are independent — separate `req_id` spaces, and an `OPEN_ERR {ns}`
 fails only its own session. `PING`/`PONG` stay connection-scoped and are never
 `ns`-stamped. `CANCEL {ns, id: 0}` (req id 0 is reserved) closes a single
 session without touching the socket.
+
+`QUERY` and `EXEC` need no session: sent without `ns`, they run on any
+authenticated socket, including one whose server serves no catalogs. They share
+one `req_id` space with `CATALOG_LIST`. With no `OPEN_ACK` to state it, the limit
+on concurrent requests is `MAX_CONCURRENT_REQS` (`protocol.py`).
 
 The native `n6k_server` extension serves this shape
 ([`n6k-server.md`](n6k-server.md#sessions-ns)). On the client side, one

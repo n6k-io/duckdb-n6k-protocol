@@ -16,7 +16,7 @@ export function catalogStatesOf(
   s: CatalogInputs,
 ): Record<string, CatalogState> {
   const out: Record<string, CatalogState> = {};
-  for (const c of aliases) {
+  for (const c of new Set([...aliases, ...Object.keys(s.invalidations)])) {
     const version = String(s.invalidations[c] ?? 0);
     const error = s.errors[c];
     out[c] = error === undefined ? { version } : { version, error };
