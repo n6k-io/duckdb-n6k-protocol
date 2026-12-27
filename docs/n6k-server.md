@@ -382,7 +382,7 @@ socket's one `HELLO`/`HELLO_ACK`, a client opens a session with
 `FT_OPEN {ns, catalog}`; every response for it is stamped with that `ns`, and
 each session owns its own `req_id` space — two sessions may both have `req_id` 1
 in flight. The same rules apply however many catalogs are served; there is no
-default session.
+default session. `QUERY` and `EXEC` run without one.
 
 | Client frame | Server response |
 |---|---|
@@ -394,7 +394,8 @@ default session.
 | `OPEN` for an `ns` already open or pending | `OPEN_ERR {ns}` — duplicate |
 | `OPEN` with `ns` 0 | `OPEN_ERR` |
 | a second `HELLO` | `HELLO_ERR`, socket closes |
-| `REQ` for an un-OPENed `ns` (or none) | `FT_ERR` — "unknown session ns=N; send FT_OPEN first" |
+| `REQ {op: QUERY}` or `{op: EXEC}` with no `ns` | runs, with no session catalog; responses carry no `ns` |
+| any other `REQ` with no `ns`, or any `REQ` for an un-OPENed `ns` | `FT_ERR` — "unknown session ns=N; send FT_OPEN first" |
 | `CANCEL {ns, id: 0}` | closes that session (what a client sends on `DETACH`) |
 | `PING` | `PONG`, never `ns`-stamped — keepalive is connection-scoped |
 | `REQ {op: CATALOG_LIST}` (no `ns`) | `RESP_CHUNK {catalogs}` (order: `ListedCatalogs`) + `RESP_END` |
@@ -565,8 +566,9 @@ name; see its docstring.
   op qualifies as `"catalog"."schema"."table"` and so stays inside its session,
   but `QUERY` does not — serving several catalogs makes that far more visible,
   since a `QUERY` on one session can read another's data. `EXEC` is the same. The
-  served catalog list gates which sessions can open, not what that session's SQL
-  can reach. Use a `READ_ONLY` / restricted connection
+  served catalog list gates which sessions can open, not what SQL can reach, and
+  neither op needs a session: a client logged in with no catalogs can still run
+  both. To refuse a client, reject it in `authenticate`. Use a `READ_ONLY` / restricted connection
   if you need hard isolation.
 
 ## Testing

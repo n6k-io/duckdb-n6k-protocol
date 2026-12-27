@@ -1816,9 +1816,6 @@ int ServeReactor::NotifyAttachedInvalidate(const std::string &catalog, const std
 			}
 		}
 	}
-	if (lowest == 0) {
-		return 0;
-	}
 	SendFrame(PackPushInvalidate(lowest, schemas, catalog));
 	return 1;
 }
@@ -2399,9 +2396,10 @@ bool ServeReactor::Authenticate(const HelloRequest &hello) {
 		}
 	}
 	const auto granted = GrantedHelloCaps(hello.capabilities, app_caps_);
+	SendFrame(PackHelloAck(granted));
+	// After the ACK: another thread may push as soon as this is set.
 	attached_invalidations_.store(std::find(granted.begin(), granted.end(), CAP_ATTACHED_INVALIDATIONS) !=
 	                              granted.end());
-	SendFrame(PackHelloAck(granted));
 	return true;
 }
 
@@ -2771,7 +2769,9 @@ int64_t ServeReactor::Run() {
 					AnswerInline(std::move(event), PackRespEnd({0, req_id}));
 					break;
 				}
-				const std::string *catalog = LookupSessionCatalog(ns);
+				static const std::string NO_CATALOG;
+				const bool sessionless = ns == 0 && (op == OP_QUERY || op == OP_EXEC);
+				const std::string *catalog = sessionless ? &NO_CATALOG : LookupSessionCatalog(ns);
 				if (catalog == nullptr) {
 					// Never guess: answering a SCAN from an arbitrary catalog returns wrong data with
 					// no error.

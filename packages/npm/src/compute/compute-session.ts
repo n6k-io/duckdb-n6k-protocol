@@ -11,6 +11,7 @@ import {
   CAP_ATTACHED_INVALIDATIONS,
   CAP_JSONRPC,
   FT,
+  MAX_CONCURRENT_REQS,
   N6K_PROTOCOL_VERSION,
   OP,
 } from "../protocol-generated";
@@ -93,7 +94,7 @@ export class RequestChannel {
 
   credit(n: number): void {
     if (!this.terminal && !this.cancelled) {
-      this.link.send({ t: FT.CREDIT, id: this.id, n, ns: NS });
+      this.link.send({ t: FT.CREDIT, id: this.id, n, ...this.link.scope });
     }
   }
 
@@ -101,7 +102,7 @@ export class RequestChannel {
   cancel(): void {
     if (this.cancelled || this.terminal || this.freed) return;
     this.cancelled = true;
-    this.link.send({ t: FT.CANCEL, id: this.id, ns: NS });
+    this.link.send({ t: FT.CANCEL, id: this.id, ...this.link.scope });
     this.fail(new Error("n6k compute: cancelled"));
   }
 
@@ -147,6 +148,8 @@ class Link {
   readonly channels = new Map<number, RequestChannel>();
   closed = false;
   maxReqs = 1;
+  // Empty when the server serves no catalogs: QUERY and EXEC then run without a session.
+  scope: { ns?: number } = { ns: NS };
   onPush: (header: FrameHeader) => void = () => {};
   onText: (text: string) => void = () => {};
   onDrop: (error: Error) => void = () => {};
@@ -303,7 +306,8 @@ export class ComputeSession {
   }
 
   async request(fields: Record<string, unknown>): Promise<RequestChannel> {
-    return this.requestOn(await this.link(), { ns: NS, ...fields });
+    const link = await this.link();
+    return this.requestOn(link, { ...link.scope, ...fields });
   }
 
   async dispose(): Promise<void> {
@@ -418,19 +422,21 @@ export class ComputeSession {
       );
     }
     this.jsonrpcGranted = caps.includes(CAP_JSONRPC);
-    const openAck = await this.openCatalog(link);
-    link.maxReqs = Math.max(1, Number(openAck.max_concurrent_reqs) || 1);
+    link.maxReqs = await this.openCatalog(link);
     this.current = link;
   }
 
-  private async openCatalog(link: Link): Promise<FrameHeader> {
+  // Returns how many requests the server lets run at once.
+  private async openCatalog(link: Link): Promise<number> {
     const candidates =
       this.compute.catalog === undefined
         ? await this.listCatalogs(link)
         : [this.compute.catalog];
-    let failure: unknown = new Error(
-      "n6k compute: the server serves no catalogs",
-    );
+    if (candidates.length === 0) {
+      link.scope = {};
+      return MAX_CONCURRENT_REQS;
+    }
+    let failure: unknown;
     for (const catalog of candidates) {
       const opened = link.await("open");
       link.send({ t: FT.OPEN, ns: NS, catalog });
@@ -441,7 +447,7 @@ export class ComputeSession {
           ...this.state,
           invalidations: { [catalog]: 0, ...this.state.invalidations },
         });
-        return ack;
+        return Math.max(1, Number(ack.max_concurrent_reqs) || 1);
       } catch (error) {
         if (link.closed) throw error;
         failure = error;
@@ -539,7 +545,11 @@ export class ComputeSession {
   }
 
   private async execOn(link: Link, sql: string): Promise<void> {
-    const channel = await this.requestOn(link, { ns: NS, op: OP.EXEC, sql });
+    const channel = await this.requestOn(link, {
+      ...link.scope,
+      op: OP.EXEC,
+      sql,
+    });
     try {
       for (;;) {
         const { header } = await channel.next();

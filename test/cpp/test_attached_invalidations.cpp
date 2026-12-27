@@ -252,6 +252,22 @@ TEST_CASE("an upstream invalidation reaches a capable served socket once, tagged
 	REQUIRE(client.PushesBeforePong().empty());
 }
 
+TEST_CASE("a capable socket with no open session gets the push without an ns", "[attached_invalidations]") {
+	Compute compute;
+	auto &client = compute.Serve();
+	client.Hello(WITH_CAP);
+	// HELLO_ACK precedes the grant taking effect; a PONG follows it.
+	REQUIRE(client.PushesBeforePong().empty());
+
+	compute.upstream.Send(PackPush(compute.upstream.OpenNs(), Schemas({"main"})));
+
+	auto push = client.Next(n6k::FrameType::PUSH);
+	REQUIRE(push);
+	RequireAttachedPush(*push, "up", {"main"});
+	REQUIRE_FALSE(n6k::HasKey(push->Get(), "ns"));
+	REQUIRE(client.PushesBeforePong().empty());
+}
+
 TEST_CASE("a socket without the capability gets no attached invalidation", "[attached_invalidations]") {
 	Compute compute;
 	auto &capable = compute.Serve();

@@ -152,13 +152,14 @@ describe("ComputeSession handshake", () => {
 function startUnnamed(
   catalogs: () => string[],
   opts: FakeOptions = {},
+  sources: Source[] = [],
 ): ComputeSession {
   fake = new FakeN6kServer(opts);
   fake.handlers[OP.CATALOG_LIST] = (req, reply) => {
     reply.send({ t: FT.RESP_CHUNK, id: req.id, catalogs: catalogs() });
     reply.end();
   };
-  session = new ComputeSession({ url: fake.url }, []);
+  session = new ComputeSession({ url: fake.url }, sources);
   return session;
 }
 const opens = () => fake.sentOf(FT.OPEN).map((h) => h.catalog);
@@ -203,10 +204,79 @@ describe("ComputeSession without a compute catalog", () => {
     expect(opens()).toEqual(["a", "b"]);
   });
 
-  it("rejects when the server serves none", async () => {
-    await expect(startUnnamed(() => []).open()).rejects.toThrow(
-      "n6k compute: the server serves no catalogs",
-    );
+  it("rejects when none of those listed opens", async () => {
+    const s = startUnnamed(() => ["bad"], {
+      open: (header, reply) =>
+        reply.send({
+          t: FT.OPEN_ERR,
+          ns: header.ns,
+          exception_type: "IOException",
+          exception_message: "bad is down",
+        }),
+    });
+    await expect(s.open()).rejects.toThrow("bad is down");
+  });
+});
+
+describe("ComputeSession when the server serves no catalogs", () => {
+  it("opens no session and sends no ns", async () => {
+    const s = startUnnamed(() => []);
+    fake.handlers[OP.QUERY] = () => {};
+    await s.open();
+    await s.exec("x");
+    const channel = await s.request({ op: OP.QUERY, sql: "SELECT 1" });
+    channel.credit(1);
+    channel.cancel();
+    await until(() => fake.sentOf(FT.CANCEL).length === 1, "CANCEL");
+    expect(opens()).toEqual([]);
+    expect(fake.sentOf(FT.REQ).map((h) => h.op)).toEqual([
+      OP.CATALOG_LIST,
+      OP.EXEC,
+      OP.QUERY,
+    ]);
+    expect(fake.sentOf(FT.CREDIT)).toHaveLength(1);
+    for (const t of [FT.REQ, FT.CREDIT, FT.CANCEL]) {
+      for (const header of fake.sentOf(t)) {
+        expect(header).not.toHaveProperty("ns");
+      }
+    }
+  });
+
+  it("attaches its sources and bumps the alias a push names", async () => {
+    const s = startUnnamed(() => [], {}, [up]);
+    await s.open();
+    expect(fake.execs.at(-1)).toContain("ATTACH IF NOT EXISTS");
+    expect(s.inputs()).toEqual({ invalidations: { up: 0 }, errors: {} });
+    fake.push({
+      t: FT.PUSH,
+      op: OP.CATALOG_INVALIDATED,
+      catalog: "up",
+      schemas: ["main"],
+    });
+    await until(() => s.inputs().invalidations.up === 1, "a bump");
+  });
+
+  it("runs requests concurrently", async () => {
+    const held: Reply[] = [];
+    const s = startUnnamed(() => []);
+    await s.open();
+    fake.handlers[OP.EXEC] = (_req, reply) => held.push(reply);
+    const runs = [s.exec("a"), s.exec("b"), s.exec("c")];
+    await until(() => held.length === 3, "three requests");
+    for (const reply of held) reply.end();
+    await Promise.all(runs);
+  });
+
+  it("opens a catalog the server lists on a reconnect", async () => {
+    let catalogs: string[] = [];
+    const s = startUnnamed(() => catalogs);
+    await s.open();
+    catalogs = ["a"];
+    fake.dropAll();
+    await Bun.sleep(30);
+    await s.exec("after");
+    expect(opens()).toEqual(["a"]);
+    expect(fake.sentOf(FT.REQ).at(-1)).toMatchObject({ ns: 1, sql: "after" });
   });
 });
 
@@ -228,11 +298,6 @@ describe("ComputeSession closes its socket", () => {
     ["a capability is missing", { grantAttachedInvalidations: false }],
   ])("when %s", async (_name, opts) => {
     await expect(start([], opts).open()).rejects.toThrow("n6k compute:");
-    await until(() => fake.openSockets === 0, "the close");
-  });
-
-  it("when the server serves no catalogs", async () => {
-    await expect(startUnnamed(() => []).open()).rejects.toThrow("no catalogs");
     await until(() => fake.openSockets === 0, "the close");
   });
 
