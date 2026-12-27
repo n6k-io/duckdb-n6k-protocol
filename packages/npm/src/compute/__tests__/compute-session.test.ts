@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { HelloRefusedError } from "../../n6k-socket";
-import { CAP_ATTACHED_INVALIDATIONS, FT, OP } from "../../protocol-generated";
+import {
+  CAP_ATTACHED_INVALIDATIONS,
+  CAP_JSONRPC,
+  FT,
+  OP,
+} from "../../protocol-generated";
 import { ComputeSession } from "../compute-session";
 import type { Source } from "../types";
 import {
@@ -59,7 +64,10 @@ describe("ComputeSession handshake", () => {
 
     const hello = fake.sentOf(FT.HELLO)[0]!;
     expect(hello.token).toBe("compute-token");
-    expect(hello.capabilities).toEqual([CAP_ATTACHED_INVALIDATIONS]);
+    expect(hello.capabilities).toEqual([
+      CAP_ATTACHED_INVALIDATIONS,
+      CAP_JSONRPC,
+    ]);
     expect(fake.sentOf(FT.OPEN)[0]).toMatchObject({ ns: 1, catalog: "cmp" });
     expect(fake.execs).toEqual([
       "CREATE OR REPLACE SECRET n6k_6e366b3a2f2f75702e6578616d706c653a39 (TYPE n6k, TOKEN 'up-token', SCOPE 'n6k://up.example:9')",
@@ -138,6 +146,170 @@ describe("ComputeSession handshake", () => {
     await s.open();
     expect(fake.execs.filter((sql) => sql.startsWith("ATTACH"))).toEqual([]);
     expect(s.inputs().errors.up).toContain("Secret refused");
+  });
+});
+
+function startUnnamed(
+  catalogs: () => string[],
+  opts: FakeOptions = {},
+): ComputeSession {
+  fake = new FakeN6kServer(opts);
+  fake.handlers[OP.CATALOG_LIST] = (req, reply) => {
+    reply.send({ t: FT.RESP_CHUNK, id: req.id, catalogs: catalogs() });
+    reply.end();
+  };
+  session = new ComputeSession({ url: fake.url }, []);
+  return session;
+}
+const opens = () => fake.sentOf(FT.OPEN).map((h) => h.catalog);
+
+describe("ComputeSession without a compute catalog", () => {
+  it("lists the catalogs and opens the first, on one socket", async () => {
+    const s = startUnnamed(() => ["a", "b"]);
+    await s.open();
+    await s.exec("x");
+    expect(fake.connections).toBe(1);
+    expect(fake.sentOf(FT.REQ)[0]).not.toHaveProperty("ns");
+    expect(opens()).toEqual(["a"]);
+    pushInvalidation({});
+    await until(() => s.inputs().invalidations.a === 1, "a bump");
+  });
+
+  it("opens the next when one does not open", async () => {
+    const s = startUnnamed(() => ["bad", "good"], {
+      open: (header, reply) =>
+        header.catalog === "bad"
+          ? reply.send({
+              t: FT.OPEN_ERR,
+              ns: header.ns,
+              exception_type: "IOException",
+              exception_message: "bad is down",
+            })
+          : ackOpen(header, reply),
+    });
+    await s.open();
+    expect(opens()).toEqual(["bad", "good"]);
+    expect(s.inputs().invalidations).toEqual({ good: 0 });
+  });
+
+  it("lists again on a reconnect", async () => {
+    let catalogs = ["a"];
+    const s = startUnnamed(() => catalogs);
+    await s.open();
+    catalogs = ["b"];
+    fake.dropAll();
+    await Bun.sleep(30);
+    await s.exec("after");
+    expect(opens()).toEqual(["a", "b"]);
+  });
+
+  it("rejects when the server serves none", async () => {
+    await expect(startUnnamed(() => []).open()).rejects.toThrow(
+      "n6k compute: the server serves no catalogs",
+    );
+  });
+});
+
+describe("ComputeSession closes its socket", () => {
+  const refusal = { exception_type: "E", exception_message: "no" };
+
+  it.each<[string, FakeOptions]>([
+    [
+      "HELLO is refused",
+      { hello: (reply) => reply.send({ t: FT.HELLO_ERR, ...refusal }) },
+    ],
+    [
+      "the catalog does not open",
+      {
+        open: (header, reply) =>
+          reply.send({ t: FT.OPEN_ERR, ns: header.ns, ...refusal }),
+      },
+    ],
+    ["a capability is missing", { grantAttachedInvalidations: false }],
+  ])("when %s", async (_name, opts) => {
+    await expect(start([], opts).open()).rejects.toThrow("n6k compute:");
+    await until(() => fake.openSockets === 0, "the close");
+  });
+
+  it("when the server serves no catalogs", async () => {
+    await expect(startUnnamed(() => []).open()).rejects.toThrow("no catalogs");
+    await until(() => fake.openSockets === 0, "the close");
+  });
+
+  it("when disposed before HELLO is answered", async () => {
+    const s = start([], { hello: () => {} });
+    const opening = s.open();
+    opening.catch(() => {});
+    await until(() => fake.sentOf(FT.HELLO).length === 1, "HELLO");
+    await s.dispose();
+    await expect(opening).rejects.toThrow("n6k compute: disposed");
+    await until(() => fake.openSockets === 0, "the close");
+  });
+
+  it("when disposed while attaching, leaving no session behind", async () => {
+    const s = start([up]);
+    fake.handlers[OP.EXEC] = () => {};
+    const opening = s.open();
+    opening.catch(() => {});
+    await until(() => fake.sentOf(FT.REQ).length === 1, "the secret");
+    await s.dispose();
+    await expect(opening).rejects.toThrow("n6k compute: disposed");
+    await until(() => fake.openSockets === 0, "the close");
+  });
+
+  it("and does not dial again when disposed while backing off", async () => {
+    const s = start([]);
+    await s.open();
+    fake.dropAll();
+    await until(() => fake.openSockets === 0, "the drop");
+    await Bun.sleep(30);
+    const retried = s.exec("x");
+    retried.catch(() => {});
+    await s.dispose();
+    await expect(retried).rejects.toThrow("n6k compute: disposed");
+    expect(fake.connections).toBe(1);
+  });
+});
+
+function answer(text: string): string | undefined {
+  const { id, method } = JSON.parse(text) as { id: string; method: string };
+  return method === "hang"
+    ? undefined
+    : JSON.stringify({ jsonrpc: "2.0", id, result: { method } });
+}
+
+describe("ComputeSession rpc", () => {
+  it("calls, and hears notifications, on the session's socket", async () => {
+    const s = start([], { onText: answer });
+    await s.open();
+    expect(await s.rpc!.call("status", {})).toEqual({ method: "status" });
+    const heard: unknown[] = [];
+    s.rpc!.on("status", (params) => heard.push(params));
+    fake.pushText(
+      JSON.stringify({ jsonrpc: "2.0", method: "status", params: { a: 1 } }),
+    );
+    await until(() => heard.length === 1, "the notification");
+    expect(heard).toEqual([{ a: 1 }]);
+    expect(fake.connections).toBe(1);
+  });
+
+  it("is undefined when the server does not grant jsonrpc", async () => {
+    const s = start([]);
+    await s.open();
+    expect(s.rpc).toBeUndefined();
+  });
+
+  it("fails calls in flight on a drop, then reconnects for the next", async () => {
+    const s = start([], { onText: answer });
+    await s.open();
+    const rpc = s.rpc!;
+    const stuck = rpc.call("hang");
+    stuck.catch(() => {});
+    await Bun.sleep(30);
+    fake.dropAll();
+    await expect(stuck).rejects.toThrow("n6k compute: connection lost");
+    expect(await rpc.call("status")).toEqual({ method: "status" });
+    expect(fake.connections).toBe(2);
   });
 });
 

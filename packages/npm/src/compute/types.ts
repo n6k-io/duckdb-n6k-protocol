@@ -8,4 +8,5 @@ export type Source = {
   token?: SocketToken;
 };
 
-export type Compute = { url: string; catalog: string; token?: SocketToken };
+// Without `catalog`, the first the server lists that opens.
+export type Compute = { url: string; catalog?: string; token?: SocketToken };

@@ -1,9 +1,15 @@
 import { makeConfig, renderAttachSql } from "../attach/attachment";
 import type { CatalogInputs } from "../attach/catalog-states";
+import {
+  createJsonRpcClient,
+  type JsonRpcClient,
+  type JsonRpcEndpoint,
+} from "../jsonrpc";
 import { logger as log } from "../logger";
 import { HelloRefusedError } from "../n6k-socket";
 import {
   CAP_ATTACHED_INVALIDATIONS,
+  CAP_JSONRPC,
   FT,
   N6K_PROTOCOL_VERSION,
   OP,
@@ -33,6 +39,10 @@ export type ComputeSessionOptions = {
 
 function resolveToken(token: SocketToken | undefined): Promise<string> {
   return Promise.resolve(typeof token === "function" ? token() : (token ?? ""));
+}
+
+function dialWebSocket(url: string): WebSocket {
+  return new WebSocket(url);
 }
 
 function messageOf(error: unknown): string {
@@ -138,6 +148,8 @@ class Link {
   closed = false;
   maxReqs = 1;
   onPush: (header: FrameHeader) => void = () => {};
+  onText: (text: string) => void = () => {};
+  onDrop: (error: Error) => void = () => {};
   private readonly waiters = new Map<
     "hello" | "open",
     ReturnType<typeof deferred<FrameHeader>>
@@ -149,13 +161,20 @@ class Link {
     if (!this.closed) this.ws.send(packFrame(header));
   }
 
+  sendText(text: string): void {
+    if (this.closed) throw new Error("n6k compute: connection lost");
+    this.ws.send(text);
+  }
+
   await(stage: "hello" | "open"): Promise<FrameHeader> {
     const waiter = deferred<FrameHeader>();
-    this.waiters.set(stage, waiter);
+    if (this.closed) waiter.reject(new Error("n6k compute: connection lost"));
+    else this.waiters.set(stage, waiter);
     return waiter.promise;
   }
 
   receive(data: unknown): void {
+    if (typeof data === "string") return this.onText(data);
     if (!(data instanceof ArrayBuffer)) return;
     const frame = unpackFrame(data);
     const h = frame.header;
@@ -201,6 +220,7 @@ class Link {
     this.waiters.clear();
     for (const channel of this.channels.values()) channel.lost(error);
     this.channels.clear();
+    this.onDrop(error);
     try {
       this.ws.close();
     } catch {
@@ -220,6 +240,7 @@ class Link {
 // One WebSocket to an n6k compute server, shared by every lease; it ATTACHes the sources there.
 export class ComputeSession {
   private current: Link | null = null;
+  private dialing: Link | null = null;
   private connecting: Promise<Link> | null = null;
   private connectedOnce = false;
   private delay = 0;
@@ -231,6 +252,23 @@ export class ComputeSession {
   private readonly sentTokens = new Map<string, string>();
   private refreshTimer: ReturnType<typeof setInterval> | undefined;
   private state: CatalogInputs;
+  private catalog = "";
+  private jsonrpcGranted = false;
+  private readonly sendText = (text: string): void => {
+    if (!this.current) throw new Error("n6k compute: connection lost");
+    this.current.sendText(text);
+  };
+  private readonly endpoint: JsonRpcEndpoint = createJsonRpcClient(
+    this.sendText,
+  );
+  private readonly client: JsonRpcClient = {
+    call: async (method, params, opts) => {
+      await this.link();
+      return this.endpoint.call(method, params, opts);
+    },
+    notify: this.endpoint.notify,
+    on: this.endpoint.on,
+  };
   private readonly listeners = new Set<() => void>();
 
   constructor(
@@ -239,15 +277,18 @@ export class ComputeSession {
     private readonly opts: ComputeSessionOptions = {},
   ) {
     this.state = {
-      invalidations: Object.fromEntries(
-        [compute.catalog, ...sources.map((s) => s.alias)].map((c) => [c, 0]),
-      ),
+      invalidations: Object.fromEntries(sources.map((s) => [s.alias, 0])),
       errors: {},
     };
   }
 
   open(): Promise<void> {
     return this.link().then(() => {});
+  }
+
+  // Undefined when the server did not grant `jsonrpc`.
+  get rpc(): JsonRpcClient | undefined {
+    return this.jsonrpcGranted ? this.client : undefined;
   }
 
   inputs = (): CatalogInputs => this.state;
@@ -262,7 +303,7 @@ export class ComputeSession {
   }
 
   async request(fields: Record<string, unknown>): Promise<RequestChannel> {
-    return this.requestOn(await this.link(), fields);
+    return this.requestOn(await this.link(), { ns: NS, ...fields });
   }
 
   async dispose(): Promise<void> {
@@ -271,6 +312,7 @@ export class ComputeSession {
     clearInterval(this.refreshTimer);
     const error = new Error("n6k compute: disposed");
     for (const waiter of this.slotWaiters.splice(0)) waiter.reject(error);
+    this.dialing?.drop(error);
     this.current?.drop(error);
     this.current = null;
     await this.connecting?.catch(() => {});
@@ -300,14 +342,21 @@ export class ComputeSession {
   private async handshake(): Promise<Link> {
     const wait = this.retryAt - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    if (this.disposed) throw new Error("n6k compute: disposed");
     let link: Link | undefined;
     try {
-      link = await this.dial();
+      const url = toWsUrl(this.compute.url);
+      link = new Link((this.opts.connect ?? dialWebSocket)(url));
+      this.dialing = link;
+      await this.dial(link, url);
       await this.prepare(link);
+      if (link.closed) throw new Error("n6k compute: connection lost");
     } catch (error) {
       link?.drop(new Error("n6k compute: connection lost"));
       this.backOff();
-      throw error;
+      throw this.disposed ? new Error("n6k compute: disposed") : error;
+    } finally {
+      this.dialing = null;
     }
     if (this.connectedOnce) this.bump(Object.keys(this.state.invalidations));
     this.connectedOnce = true;
@@ -320,12 +369,12 @@ export class ComputeSession {
     return link;
   }
 
-  private async dial(): Promise<Link> {
-    const url = toWsUrl(this.compute.url);
-    const ws = (this.opts.connect ?? ((u) => new WebSocket(u)))(url);
+  private async dial(link: Link, url: string): Promise<void> {
+    const { ws } = link;
     ws.binaryType = "arraybuffer";
-    const link = new Link(ws);
     link.onPush = (h) => this.onPush(h);
+    link.onText = (text) => this.endpoint.receive(text);
+    link.onDrop = (error) => this.endpoint.fail(error.message);
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve(), { once: true });
       ws.addEventListener(
@@ -359,7 +408,7 @@ export class ComputeSession {
       t: FT.HELLO,
       token: await resolveToken(this.compute.token),
       protocol_version: N6K_PROTOCOL_VERSION,
-      capabilities: [CAP_ATTACHED_INVALIDATIONS],
+      capabilities: [CAP_ATTACHED_INVALIDATIONS, CAP_JSONRPC],
     });
     const ack = await hello;
     const caps = Array.isArray(ack.capabilities) ? ack.capabilities : [];
@@ -368,12 +417,54 @@ export class ComputeSession {
         `n6k compute: the server did not grant ${CAP_ATTACHED_INVALIDATIONS}; it is too old to serve as compute`,
       );
     }
-    const opened = link.await("open");
-    link.send({ t: FT.OPEN, ns: NS, catalog: this.compute.catalog });
-    const openAck = await opened;
+    this.jsonrpcGranted = caps.includes(CAP_JSONRPC);
+    const openAck = await this.openCatalog(link);
     link.maxReqs = Math.max(1, Number(openAck.max_concurrent_reqs) || 1);
     this.current = link;
-    return link;
+  }
+
+  private async openCatalog(link: Link): Promise<FrameHeader> {
+    const candidates =
+      this.compute.catalog === undefined
+        ? await this.listCatalogs(link)
+        : [this.compute.catalog];
+    let failure: unknown = new Error(
+      "n6k compute: the server serves no catalogs",
+    );
+    for (const catalog of candidates) {
+      const opened = link.await("open");
+      link.send({ t: FT.OPEN, ns: NS, catalog });
+      try {
+        const ack = await opened;
+        this.catalog = catalog;
+        this.update({
+          ...this.state,
+          invalidations: { [catalog]: 0, ...this.state.invalidations },
+        });
+        return ack;
+      } catch (error) {
+        if (link.closed) throw error;
+        failure = error;
+      }
+    }
+    throw failure;
+  }
+
+  private async listCatalogs(link: Link): Promise<string[]> {
+    const channel = await this.requestOn(link, { op: OP.CATALOG_LIST });
+    const names: string[] = [];
+    try {
+      for (;;) {
+        const { header } = await channel.next();
+        if (header.t === FT.RESP_END) return names;
+        if (header.t === FT.ERR) throw frameError(header);
+        if (Array.isArray(header.catalogs)) {
+          names.push(...header.catalogs.map(String));
+        }
+      }
+    } finally {
+      channel.finish();
+    }
   }
 
   private async prepare(link: Link): Promise<void> {
@@ -432,9 +523,7 @@ export class ComputeSession {
 
   private onPush(h: FrameHeader): void {
     if (h.op !== OP.CATALOG_INVALIDATED) return;
-    this.bump([
-      typeof h.catalog === "string" ? h.catalog : this.compute.catalog,
-    ]);
+    this.bump([typeof h.catalog === "string" ? h.catalog : this.catalog]);
   }
 
   private bump(catalogs: string[]): void {
@@ -450,7 +539,7 @@ export class ComputeSession {
   }
 
   private async execOn(link: Link, sql: string): Promise<void> {
-    const channel = await this.requestOn(link, { op: OP.EXEC, sql });
+    const channel = await this.requestOn(link, { ns: NS, op: OP.EXEC, sql });
     try {
       for (;;) {
         const { header } = await channel.next();
@@ -477,7 +566,7 @@ export class ComputeSession {
       this.releaseSlot();
     });
     link.channels.set(id, channel);
-    link.send({ t: FT.REQ, id, ns: NS, ...fields });
+    link.send({ t: FT.REQ, id, ...fields });
     return channel;
   }
 
