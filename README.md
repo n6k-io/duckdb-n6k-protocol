@@ -8,7 +8,7 @@ Requires DuckDB 2.0.0. The extensions aren't signed by DuckDB, so DuckDB must st
 `duckdb.connect(config={"allow_unsigned_extensions": "true"})` in Python).
 
 ```sql
-INSTALL n6k_client FROM 'https://storage.googleapis.com/n6k-duckdb-release';
+INSTALL n6k_client FROM 'https://n6k-duckdb.t3.tigrisfiles.io';
 LOAD n6k_client;
 ```
 
@@ -17,7 +17,7 @@ This installs the newest build from `main`, not a release. Pin a release with `V
 `0.x`:
 
 ```sql
-INSTALL n6k_client FROM 'https://storage.googleapis.com/n6k-duckdb-release' VERSION 'v0.2';
+INSTALL n6k_client FROM 'https://n6k-duckdb.t3.tigrisfiles.io' VERSION 'v0.2';
 ```
 
 `n6k_server` installs the same way.

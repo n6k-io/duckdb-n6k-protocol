@@ -7,7 +7,7 @@ code they exercise (see `src/n6k_server/__tests__/conftest.py`).
 Extension resolution is the exception and lives here: tests across the package
 load extensions, including the ones under
 `src/n6k_server/server_fastapi/__tests__/`. Pinning it package-wide also keeps
-those tests off the network, which a GCS-bucket fallback would not.
+those tests off the network, which a Cloud Bucket fallback would not.
 """
 
 import os
@@ -33,7 +33,7 @@ def pytest_addoption(parser: Parser) -> None:
         "--from-bucket",
         action="store_true",
         default=False,
-        help="Load extension from GCS bucket instead of local build",
+        help="Load extension from Cloud Bucket instead of local build",
     )
     parser.addoption(
         "--external",
