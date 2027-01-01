@@ -37,10 +37,23 @@ static string TokenFromMatch(SecretMatch &match) {
 	return value.ToString();
 }
 
+// A secret loaded from disk is DuckDB's own KeyValueSecret, not N6kSecret, and matches a bare-host "n6k://host:" prefix
+// only when looked up by exactly that.
+static SecretMatch LookupN6kSecret(SecretManager &manager, CatalogTransaction transaction, const string &key,
+                                   const string &type) {
+	auto match = manager.LookupSecret(transaction, key, type);
+	const auto scheme_end = key.find("://");
+	if (scheme_end == string::npos) {
+		return match;
+	}
+	auto host_match = manager.LookupSecret(transaction, key.substr(0, key.find(':', scheme_end + 3) + 1), type);
+	return host_match.score > match.score ? host_match : match;
+}
+
 static string TokenFromSecret(ClientContext &context, const string &url) {
 	auto &secret_manager = SecretManager::Get(context);
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
-	auto match = secret_manager.LookupSecret(transaction, n6k::SecretLookupKey(url), "n6k");
+	auto match = LookupN6kSecret(secret_manager, transaction, n6k::SecretLookupKey(url), "n6k");
 	return TokenFromMatch(match);
 }
 
@@ -108,8 +121,8 @@ string FormUrlEncode(const string &s) {
 static SecretMatch LookupCommittedSecret(ClientContext &context, const string &key, const string &type) {
 	Connection con(DatabaseInstance::GetDatabase(context));
 	con.BeginTransaction();
-	auto match = SecretManager::Get(*con.context)
-	                 .LookupSecret(CatalogTransaction::GetSystemCatalogTransaction(*con.context), key, type);
+	auto match = LookupN6kSecret(SecretManager::Get(*con.context),
+	                             CatalogTransaction::GetSystemCatalogTransaction(*con.context), key, type);
 	con.Commit();
 	return match;
 }
@@ -214,8 +227,8 @@ static string MintAndStoreAccessToken(ClientContext &context, const string &url)
 	auto match = LookupCommittedSecret(context, key, "n6k_refresh");
 	if (!match.HasMatch()) {
 		// Created in the caller's still-open transaction.
-		match = SecretManager::Get(context).LookupSecret(CatalogTransaction::GetSystemCatalogTransaction(context), key,
-		                                                 "n6k_refresh");
+		match = LookupN6kSecret(SecretManager::Get(context), CatalogTransaction::GetSystemCatalogTransaction(context),
+		                        key, "n6k_refresh");
 	}
 	if (!match.HasMatch()) {
 		DUCKDB_LOG_DEBUG(context, "n6k auth: no n6k_refresh secret matches " + key + "; cannot mint");

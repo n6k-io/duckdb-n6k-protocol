@@ -7,7 +7,8 @@ namespace duckdb {
 class ExtensionLoader;
 
 // DuckDB 2.0.1's MatchScore wants '/' after an authority-only prefix, so it refuses the "n6k://host:" a bare-host SCOPE
-// is stored as. NormalizeSecretScope already ends every prefix on a boundary.
+// is stored as. NormalizeSecretScope already ends every prefix on a boundary. Secrets loaded from disk don't get this
+// class; LookupN6kSecret covers them.
 class N6kSecret : public KeyValueSecret {
 public:
 	using KeyValueSecret::KeyValueSecret;
