@@ -1,4 +1,5 @@
 #include "n6k_credentials.hpp"
+#include "n6k_secret.hpp"
 
 #include "n6k_endpoint.hpp"
 
@@ -185,7 +186,7 @@ static string MintViaRefreshGrant(ClientContext &context, const string &key, con
 
 	auto rotated = n6k::JsonGetStr(doc.Root(), "refresh_token");
 	if (!rotated.empty() && rotated != refresh_token) {
-		auto replacement = make_uniq<KeyValueSecret>(kv);
+		auto replacement = make_uniq<N6kSecret>(kv);
 		replacement->secret_map["refresh_token"] = Value(rotated);
 		CommitSecretReplacement(context, std::move(replacement), match.secret_entry->persist_type,
 		                        match.secret_entry->storage_mode);

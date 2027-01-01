@@ -184,11 +184,11 @@ def test_n6k_login_device_flow_then_attach(tmp_path):
 # ── Phase 4: RFC 6749 §6 refresh-token grant → attach /oauth ──────────────────
 
 
-def _create_refresh_secret(c, refresh_token, persistent=False):
+def _create_refresh_secret(c, refresh_token, persistent=False, scope=f"localhost:{SERVER_PORT}"):
     c.execute(
         f"CREATE {'PERSISTENT ' if persistent else ''}SECRET rt (TYPE n6k_refresh, "
         f"REFRESH_TOKEN '{refresh_token}', TOKEN_ENDPOINT '{TOKEN_ENDPOINT}', CLIENT_ID 'n6k-test', "
-        f"RESOURCE '{AUDIENCE}', SCOPE 'localhost:{SERVER_PORT}')"
+        f"RESOURCE '{AUDIENCE}', SCOPE '{scope}')"
     )
 
 
@@ -226,6 +226,19 @@ def test_rotated_refresh_token_replaces_persistent_secret(tmp_path):
     second.execute(f"SET secret_directory = '{tmp_path}'")
     _attach_oauth_and_check(second)
     assert secret_file.read_bytes() != rotated_contents
+
+
+def test_bare_host_scope_survives_rotation_and_reload(tmp_path):
+    lookup = f"SELECT name FROM which_secret('n6k://localhost:{SERVER_PORT}/', 'n6k_refresh')"
+    first = _connect()
+    first.execute(f"SET secret_directory = '{tmp_path}'")
+    _create_refresh_secret(first, ROTATING_REFRESH_SEED, persistent=True, scope="localhost")
+    _attach_oauth_and_check(first)
+    assert first.execute(lookup).fetchall() == [("rt",)]
+
+    second = _connect()
+    second.execute(f"SET secret_directory = '{tmp_path}'")
+    assert second.execute(lookup).fetchall() == [("rt",)]
 
 
 def test_concurrent_attaches_share_one_rotation():

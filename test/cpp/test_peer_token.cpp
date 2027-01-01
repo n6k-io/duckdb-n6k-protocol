@@ -23,6 +23,12 @@ TEST_CASE("the right token reaches the wire", "[peer]") {
 		REQUIRE(peer.Token() == "from-secret");
 	}
 
+	SECTION("a bare-host secret resolves") {
+		near.Rows("CREATE SECRET s (TYPE n6k, TOKEN 'from-secret', SCOPE 'localhost')");
+		near.Connect(peer.ClientFd(), scope);
+		REQUIRE(peer.Token() == "from-secret");
+	}
+
 	SECTION("a scope no secret matches is anonymous") {
 		near.Rows("CREATE SECRET s (TYPE n6k, TOKEN 'from-secret', SCOPE 'otherhost:8099')");
 		near.Connect(peer.ClientFd(), scope);

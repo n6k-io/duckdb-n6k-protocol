@@ -2,17 +2,28 @@
 #include "n6k_credentials.hpp"
 #include "n6k_endpoint.hpp"
 
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/secret/secret.hpp"
 
 namespace duckdb {
+
+int64_t N6kSecret::MatchScore(const string &path) const {
+	auto score = prefix_paths.empty() ? 0 : NumericLimits<int64_t>::Minimum();
+	for (auto &prefix : prefix_paths) {
+		if (StringUtil::StartsWith(path, prefix)) {
+			score = MaxValue<int64_t>(score, NumericCast<int64_t>(prefix.size()));
+		}
+	}
+	return score;
+}
 
 static vector<string> NormalizeScope(const vector<string> &input_scope) {
 	return n6k::NormalizeSecretScope(input_scope.empty() ? vector<string> {""} : input_scope);
 }
 
 static unique_ptr<BaseSecret> CreateN6kSecretFromConfig(ClientContext &context, CreateSecretInput &input) {
-	auto secret = make_uniq<KeyValueSecret>(NormalizeScope(input.scope), input.type, input.provider, input.name);
+	auto secret = make_uniq<N6kSecret>(NormalizeScope(input.scope), input.type, input.provider, input.name);
 	secret->TrySetValue("token", input);
 	secret->redact_keys = {"token"};
 	return std::move(secret);
@@ -26,7 +37,7 @@ static bool HasNonEmptyValue(const KeyValueSecret &secret, const char *name) {
 
 // refresh secret: durable credential + bits to mint short-lived JWTs (RFC 8693 or RFC 6749 §6); native-only
 static unique_ptr<BaseSecret> CreateN6kRefreshSecretFromConfig(ClientContext &context, CreateSecretInput &input) {
-	auto secret = make_uniq<KeyValueSecret>(NormalizeScope(input.scope), input.type, input.provider, input.name);
+	auto secret = make_uniq<N6kSecret>(NormalizeScope(input.scope), input.type, input.provider, input.name);
 	secret->TrySetValue("subject_token", input);
 	secret->TrySetValue("refresh_token", input);
 	secret->TrySetValue("token_endpoint", input);
@@ -49,7 +60,7 @@ static unique_ptr<BaseSecret> CreateN6kRefreshSecretFromConfig(ClientContext &co
 void RegisterN6kSecret(ExtensionLoader &loader) {
 	SecretType secret_type;
 	secret_type.name = "n6k";
-	secret_type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
+	secret_type.deserializer = KeyValueSecret::Deserialize<N6kSecret>;
 	secret_type.default_provider = "config";
 	loader.RegisterSecretType(secret_type);
 
@@ -63,7 +74,7 @@ void RegisterN6kSecret(ExtensionLoader &loader) {
 #ifndef WASM_LOADABLE_EXTENSIONS
 	SecretType refresh_type;
 	refresh_type.name = "n6k_refresh";
-	refresh_type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
+	refresh_type.deserializer = KeyValueSecret::Deserialize<N6kSecret>;
 	refresh_type.default_provider = "config";
 	loader.RegisterSecretType(refresh_type);
 
