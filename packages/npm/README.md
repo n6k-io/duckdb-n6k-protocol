@@ -54,7 +54,7 @@ The directory structure is:
 
 ```
 wasm/
-  v2.0.0/
+  v2.0.1/
     wasm_threads/
       n6k_client.duckdb_extension.wasm
       ...
