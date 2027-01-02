@@ -27,7 +27,7 @@ N6kEndpoint ParseN6kEndpoint(const string &url);
 // does.
 string SecretLookupKey(const string &url);
 
-// What a secret stores for its SCOPE. DuckDB matches secrets with a plain StartsWith, so each stored prefix ends on a
+// What a secret stores for its SCOPE. Secrets match by StartsWith (see N6kSecret), so each stored prefix ends on a
 // boundary of the lookup key: a host can't match a longer host, nor a port a longer port. No scheme stores one prefix
 // per scheme, no port matches any port, "" stays the catch-all, and a browser-relative /prefix stays relative, as
 // /prefix/. Throws InvalidInputException as ParseN6kEndpoint does, and on a path with no port.

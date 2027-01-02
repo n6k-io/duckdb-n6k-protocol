@@ -91,7 +91,7 @@ jobs:
     needs: version-check
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: n6k_client
       # wasm_threads is the only wasm variant: see npm_db_wasm in the Makefile.
@@ -105,7 +105,7 @@ jobs:
     needs: version-check
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_code_quality.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: n6k_client
       format_checks: 'format;tidy'
@@ -165,13 +165,13 @@ jobs:
             git clone https://github.com/duckdb/duckdb.git
           fi
           cd duckdb
-          git checkout v2.0.0
+          git checkout v2.0.1
 
       # One artifact per arch holds every extension built for it, nested under the
       # repository/ tree — staged here, then flattened + uploaded one extension at a time.
       - uses: actions/download-artifact@v4
         with:
-          name: n6k_client-v2.0.0-extension-${{ matrix.duckdb_arch }}
+          name: n6k_client-v2.0.1-extension-${{ matrix.duckdb_arch }}
           path: /tmp/artifact
 
       - name: Deploy

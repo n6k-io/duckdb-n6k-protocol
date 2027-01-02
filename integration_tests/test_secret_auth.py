@@ -184,11 +184,11 @@ def test_n6k_login_device_flow_then_attach(tmp_path):
 # ── Phase 4: RFC 6749 §6 refresh-token grant → attach /oauth ──────────────────
 
 
-def _create_refresh_secret(c, refresh_token, persistent=False):
+def _create_refresh_secret(c, refresh_token, persistent=False, scope=f"localhost:{SERVER_PORT}"):
     c.execute(
         f"CREATE {'PERSISTENT ' if persistent else ''}SECRET rt (TYPE n6k_refresh, "
         f"REFRESH_TOKEN '{refresh_token}', TOKEN_ENDPOINT '{TOKEN_ENDPOINT}', CLIENT_ID 'n6k-test', "
-        f"RESOURCE '{AUDIENCE}', SCOPE 'localhost:{SERVER_PORT}')"
+        f"RESOURCE '{AUDIENCE}', SCOPE '{scope}')"
     )
 
 
@@ -226,6 +226,17 @@ def test_rotated_refresh_token_replaces_persistent_secret(tmp_path):
     second.execute(f"SET secret_directory = '{tmp_path}'")
     _attach_oauth_and_check(second)
     assert secret_file.read_bytes() != rotated_contents
+
+
+def test_bare_host_scope_survives_rotation_and_reload(tmp_path):
+    first = _connect()
+    first.execute(f"SET secret_directory = '{tmp_path}'")
+    _create_refresh_secret(first, ROTATING_REFRESH_SEED, persistent=True, scope="localhost")
+    _attach_oauth_and_check(first)
+
+    second = _connect()
+    second.execute(f"SET secret_directory = '{tmp_path}'")
+    _attach_oauth_and_check(second)
 
 
 def test_concurrent_attaches_share_one_rotation():
@@ -395,6 +406,19 @@ def test_scope_decides_which_server_gets_the_token(token_listener, scope, url, e
     c = _isolated_connect()
     c.execute(f"CREATE SECRET s (TYPE n6k, TOKEN 'tok', SCOPE '{scope.format(**values)}')")
     assert _token_sent(c, token_listener, url.format(**values)) == expected
+
+
+@pytest.mark.parametrize("other_scope, expected", [("", "saved"), ("127.0.0.1:{port}", "other")])
+def test_a_saved_bare_host_secret_resolves_after_reload(token_listener, tmp_path, other_scope, expected):
+    port = token_listener.port
+    first = _connect()
+    first.execute(f"SET secret_directory = '{tmp_path}'")
+    first.execute("CREATE PERSISTENT SECRET saved (TYPE n6k, TOKEN 'saved', SCOPE '127.0.0.1')")
+
+    second = _connect()
+    second.execute(f"SET secret_directory = '{tmp_path}'")
+    second.execute(f"CREATE SECRET other (TYPE n6k, TOKEN 'other', SCOPE '{other_scope.format(port=port)}')")
+    assert _token_sent(second, token_listener, f"n6k://127.0.0.1:{port}") == expected
 
 
 def test_most_specific_scope_wins(token_listener):

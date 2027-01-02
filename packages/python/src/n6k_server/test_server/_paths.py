@@ -1,7 +1,7 @@
 """Pin the test server to the locally-built extensions.
 
 ``n6k_server.extension`` resolves builds from ``N6K_EXTENSION_DIR`` and otherwise
-installs from the GCS bucket — wrong for this test server, which must run the
+installs from the Cloud Bucket — wrong for this test server, which must run the
 fresh ``build/release`` artifacts, not whatever the released bucket holds. So we
 point ``N6K_EXTENSION_DIR`` at the local build (unless the caller already set it),
 failing loudly if it isn't built. ``VIRTUAL_CATALOG_EXT_DIR`` is the sibling repo's

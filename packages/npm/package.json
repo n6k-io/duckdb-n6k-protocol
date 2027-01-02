@@ -1,6 +1,6 @@
 {
   "name": "@n6k.io/db",
-  "version": "0.14.10",
+  "version": "0.14.11",
   "description": "DuckDB-wasm driver for the n6k extension",
   "license": "MIT",
   "type": "module",
@@ -71,8 +71,8 @@
     "prepack": "bun run build"
   },
   "peerDependencies": {
-    "@duckdb/duckdb-wasm": "1.33.1-dev114.0",
-    "@duckdb/node-api": "2.0.0-r.1",
+    "@duckdb/duckdb-wasm": "1.33.1-dev136.0",
+    "@duckdb/node-api": "2.0.1-r.2",
     "apache-arrow": "*"
   },
   "peerDependenciesMeta": {
@@ -82,8 +82,8 @@
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
-    "@duckdb/duckdb-wasm": "1.33.1-dev114.0",
-    "@duckdb/node-api": "2.0.0-r.1",
+    "@duckdb/duckdb-wasm": "1.33.1-dev136.0",
+    "@duckdb/node-api": "2.0.1-r.2",
     "@eslint/js": "^10.0.1",
     "@types/bun": "^1.4.4",
     "eslint": "^10.0.3",
