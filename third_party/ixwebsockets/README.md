@@ -12,6 +12,12 @@ Compiled with `IXWEBSOCKET_USE_TLS` + `IXWEBSOCKET_USE_OPEN_SSL`. The Apple
 Secure Transport and mbedTLS backends are present but inert (each is guarded
 by its own `IXWEBSOCKET_USE_*` define). Zlib / PerMessageDeflate is disabled.
 
+## Local patches
+
+- `IXWebSocketMask.h` (`applyMask`), called from `appendToSendBuffer` and
+  `unmaskReceiveBuffer` in `IXWebSocketTransport.cpp` in place of upstream's
+  byte-at-a-time XOR loops. Reapply after upgrading.
+
 ## Upgrading
 
 1. Download the tagged release tarball from upstream.
