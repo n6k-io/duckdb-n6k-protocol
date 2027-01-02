@@ -49,6 +49,7 @@ void LoadInternal(ExtensionLoader &loader) {
 
 	auto &db = loader.GetDatabaseInstance();
 	n6k::RegisterWsLogType(db);
+	RegisterN6kClientOptions(db);
 	RegisterCrossingPass(db);
 	StorageExtension::Register(DBConfig::GetConfig(db), "n6k", CreateN6kStorageExtension());
 }

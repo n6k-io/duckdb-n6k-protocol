@@ -41,6 +41,7 @@
 #include "IXUtf8Validator.h"
 #include "IXWebSocketHandshake.h"
 #include "IXWebSocketHttpHeaders.h"
+#include "IXWebSocketMask.h"
 #include <chrono>
 #include <cstdarg>
 #include <cstdlib>
@@ -418,10 +419,9 @@ namespace ix
 
         if (_useMask)
         {
-            for (size_t i = 0; i != (size_t) message_size; ++i)
-            {
-                *(_txbuf.end() - (size_t) message_size + i) ^= masking_key[i & 0x3];
-            }
+            applyMask(_txbuf.data() + _txbuf.size() - (size_t) message_size,
+                      (size_t) message_size,
+                      masking_key);
         }
     }
 
@@ -429,10 +429,7 @@ namespace ix
     {
         if (ws.mask)
         {
-            for (size_t j = 0; j != ws.N; ++j)
-            {
-                _rxbuf[j + ws.header_size] ^= ws.masking_key[j & 0x3];
-            }
+            applyMask(_rxbuf.data() + ws.header_size, (size_t) ws.N, ws.masking_key);
         }
     }
 

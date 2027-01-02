@@ -514,18 +514,20 @@ void WsClient::EnsureConnected(const AbortCheck &should_abort) {
 }
 
 std::shared_ptr<N6kLinkState> WsClient::OpenLink(DatabaseInstance &db, idx_t streams, const std::string &txn,
-                                                 const AbortCheck &should_abort) {
+                                                 idx_t undecoded_limit, const AbortCheck &should_abort) {
 	EnsureConnected(should_abort);
 	std::weak_ptr<WsClient> weak_self = shared_from_this();
 	const auto id = next_link_id_.fetch_add(1);
-	auto link = std::make_shared<N6kLinkState>(db, static_cast<int64_t>(CurrentNs()), id, streams,
-	                                           [weak_self](const std::string &frame) {
-		                                           if (auto self = weak_self.lock()) {
-			                                           if (!self->stopping_.load()) {
-				                                           self->SendFrame(frame);
-			                                           }
-		                                           }
-	                                           });
+	auto link = std::make_shared<N6kLinkState>(
+	    db, static_cast<int64_t>(CurrentNs()), id, streams,
+	    [weak_self](const std::string &frame) {
+		    if (auto self = weak_self.lock()) {
+			    if (!self->stopping_.load()) {
+				    self->SendFrame(frame);
+			    }
+		    }
+	    },
+	    undecoded_limit);
 	{
 		std::lock_guard<std::mutex> lk(links_mu_);
 		links_[id] = link;

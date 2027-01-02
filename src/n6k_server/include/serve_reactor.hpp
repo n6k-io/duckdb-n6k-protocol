@@ -41,6 +41,9 @@ struct AuthResult;
 class N6kLinkState;
 struct FarRun;
 
+//! Bytes of one result sent to a client that it has not read yet.
+constexpr const char *STREAM_BUFFER_OPTION = "n6k_server_stream_buffer_bytes";
+
 // One session opened by an OPEN: the `ns` every response for it is stamped with, and the catalog its
 // ops are qualified against.
 struct SessionRef {

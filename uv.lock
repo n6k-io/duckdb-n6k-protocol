@@ -333,16 +333,16 @@ wheels = [
 
 [[package]]
 name = "duckdb-virtual-catalog"
-version = "0.2.3"
+version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "duckdb" },
     { name = "numpy" },
     { name = "pyarrow" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/79/63/fd1ba8c5856e0b6a83b971db7a723f038ed5496d915f04fdd5b13a05811e/duckdb_virtual_catalog-0.2.3.tar.gz", hash = "sha256:c28897090a087b4e6a02c3a3f41a59eebb7c2fbb44556c50317957ef9719f6e7", size = 47917, upload-time = "2026-11-19T16:34:00.869Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/15/87/2f5beb2098537576a6e44a2acf5fbc46ef87c133bd89ad24587e51706dff/duckdb_virtual_catalog-0.3.0.tar.gz", hash = "sha256:2cfc79145f59001c5ed82b49371d8820e41f6d26a605f2937fe271ecf9cf43dc", size = 46514, upload-time = "2027-01-02T03:16:40.718Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cf/9c/cbe6d68673a7af5925be47e46a1fcbd8f9012b206cbb87d415b839e5aef2/duckdb_virtual_catalog-0.2.3-py3-none-any.whl", hash = "sha256:a6bde3bcd44e763e7d98535d53459235ff33d4a1d9c2c762e2c85bfb0ee2a377", size = 57043, upload-time = "2026-11-19T16:33:59.764Z" },
+    { url = "https://files.pythonhosted.org/packages/79/b6/755cfaa939c2f1007ec017c48b502cf6df01f17b792a83f4e3b55e6f4e36/duckdb_virtual_catalog-0.3.0-py3-none-any.whl", hash = "sha256:6fca2cee08c6ebae8303fe7cf9ea7de1b5a15319b020aa936bbf621b392a19b2", size = 57025, upload-time = "2027-01-02T03:16:39.57Z" },
 ]
 
 [[package]]
@@ -749,7 +749,7 @@ wheels = [
 
 [[package]]
 name = "n6k-duckdb"
-version = "0.14.11"
+version = "0.14.12"
 source = { editable = "packages/python" }
 dependencies = [
     { name = "jsonschema" },
@@ -802,7 +802,7 @@ dev = [
 requires-dist = [
     { name = "duckdb", marker = "extra == 'duckdb'", specifier = ">=2.0.1" },
     { name = "duckdb", marker = "extra == 'test-server'", specifier = ">=2.0.1" },
-    { name = "duckdb-virtual-catalog", marker = "extra == 'test-server'", specifier = ">=0.2.3" },
+    { name = "duckdb-virtual-catalog", marker = "extra == 'test-server'", specifier = ">=0.3.0" },
     { name = "fastapi", marker = "extra == 'fastapi'", specifier = ">=0.100" },
     { name = "fastapi", marker = "extra == 'test-server'", specifier = ">=0.100" },
     { name = "jsonschema" },
@@ -822,7 +822,7 @@ provides-extras = ["duckdb", "fastapi", "mcp", "test-server"]
 dev = [
     { name = "black", specifier = ">=24" },
     { name = "duckdb", specifier = ">=2.0.1" },
-    { name = "duckdb-virtual-catalog", specifier = ">=0.2.3" },
+    { name = "duckdb-virtual-catalog", specifier = ">=0.3.0" },
     { name = "fastapi", specifier = ">=0.100" },
     { name = "flake8", specifier = ">=7" },
     { name = "httpx", specifier = ">=0.27" },

@@ -315,8 +315,8 @@ public:
 	}
 
 	std::shared_ptr<n6k::N6kLinkState> OpenLink(DatabaseInstance &db, idx_t streams, const string &txn,
-	                                            const StreamCancelCheck &should_abort) override {
-		return client_->OpenLink(db, streams, txn, should_abort);
+	                                            idx_t undecoded_limit, const StreamCancelCheck &should_abort) override {
+		return client_->OpenLink(db, streams, txn, undecoded_limit, should_abort);
 	}
 
 	void CloseLink(n6k::N6kLinkState &link) override {

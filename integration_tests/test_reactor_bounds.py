@@ -123,6 +123,7 @@ class _Blocking:
     """A host callback that blocks until released, counting how many calls are inside it at once."""
 
     def __init__(self) -> None:
+        self.entered = threading.Event()
         self.release = threading.Event()
         self.calls = 0
         self.inside = 0
@@ -134,6 +135,7 @@ class _Blocking:
             self.calls += 1
             self.inside += 1
             self.most_inside = max(self.most_inside, self.inside)
+        self.entered.set()
         self.release.wait(10)
         with self._lock:
             self.inside -= 1
@@ -159,6 +161,8 @@ def test_resolves_run_one_at_a_time_and_cap_the_names_waiting(con: duckdb.DuckDB
                 frame = peer.recv_n6k()
             assert frame["t"] == FT_OPEN_ERR and frame["ns"] == 1000
             assert "too many catalogs resolving" in frame["exception_message"]
+            assert blocking.entered.wait(10)
+            time.sleep(0.05)
             assert blocking.most_inside == 1
         finally:
             blocking.release.set()

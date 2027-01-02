@@ -16,12 +16,14 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 
 #include <algorithm>
@@ -443,11 +445,35 @@ private:
 
 } // namespace
 
+static constexpr const char *UNDECODED_BYTES_OPTION = "n6k_client_undecoded_bytes";
+
+static void CheckUndecodedBytes(ClientContext &, SetScope, Value &value) {
+	if (value.IsNull()) {
+		throw InvalidInputException("%s cannot be NULL", UNDECODED_BYTES_OPTION);
+	}
+}
+
+void RegisterN6kClientOptions(DatabaseInstance &db) {
+	DBConfig::GetConfig(db).AddExtensionOption(
+	    UNDECODED_BYTES_OPTION,
+	    "Bytes of received rows all n6k pulls may hold undecoded, at most a quarter of memory_limit; 0 decodes rows as "
+	    "they arrive",
+	    LogicalType::UBIGINT, Value::UBIGINT(idx_t(256) << 20), CheckUndecodedBytes, SetScope::GLOBAL);
+}
+
+static idx_t UndecodedLimit(DatabaseInstance &db) {
+	Value value;
+	if (!db.TryGetCurrentSetting(UNDECODED_BYTES_OPTION, value)) {
+		return 0;
+	}
+	return MinValue<idx_t>(value.GetValue<uint64_t>(), BufferManager::GetBufferManager(db).GetMaxMemory() / 4);
+}
+
 unique_ptr<CrossingLink> N6kSource::Connect(ClientContext &context) {
 	const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
 	const auto txn = to_string(MetaTransaction::Get(context).global_transaction_id);
-	auto state =
-	    session->OpenLink(db, MaxValue<idx_t>(threads, 1), txn, [&context]() { return context.IsInterrupted(); });
+	auto state = session->OpenLink(db, MaxValue<idx_t>(threads, 1), txn, UndecodedLimit(db),
+	                               [&context]() { return context.IsInterrupted(); });
 	// Weak: a strong reference would have the context's own transaction keep the context alive.
 	weak_ptr<ClientContext> weak_context = context.shared_from_this();
 	std::weak_ptr<n6k::N6kLinkState> weak_state = state;

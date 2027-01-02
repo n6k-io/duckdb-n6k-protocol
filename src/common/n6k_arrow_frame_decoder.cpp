@@ -17,6 +17,7 @@ struct N6kArrowFrameDecoder::State {
 	// they stay valid after this State is destroyed.
 	ArrowIpcDictionaryEncodings encodings {};
 	ArrowIpcDictionaries dictionaries {};
+	std::string schema_message;
 	bool schema_set = false;
 	bool decoder_init = false;      // decoder needs ArrowIpcDecoderReset
 	bool encodings_init = false;    // encodings needs ArrowIpcDictionaryEncodingsReset
@@ -122,6 +123,7 @@ bool N6kArrowFrameDecoder::PushFrame(const uint8_t *data, size_t len) {
 				return false;
 			}
 			st.dictionaries_init = true;
+			st.schema_message.assign(reinterpret_cast<const char *>(data) + off, msg_total);
 			st.schema_set = true;
 		} else if (st.decoder.message_type == NANOARROW_IPC_MESSAGE_TYPE_DICTIONARY_BATCH) {
 			if (!st.schema_set) {
@@ -189,6 +191,10 @@ bool N6kArrowFrameDecoder::SawEndOfStream() const {
 
 const ArrowSchema *N6kArrowFrameDecoder::GetSchema() const {
 	return state_->schema_set ? &state_->schema : nullptr;
+}
+
+const std::string &N6kArrowFrameDecoder::SchemaMessage() const {
+	return state_->schema_message;
 }
 
 const std::string &N6kArrowFrameDecoder::ErrorMessage() const {

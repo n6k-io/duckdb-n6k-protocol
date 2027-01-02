@@ -132,6 +132,7 @@ public:
 	// One far transaction, already opening on the server on return. `txn` is LINK_OPEN's. `should_abort` guards a
 	// reconnect.
 	virtual std::shared_ptr<n6k::N6kLinkState> OpenLink(DatabaseInstance &db, idx_t streams, const string &txn,
+	                                                    idx_t undecoded_limit,
 	                                                    const StreamCancelCheck &should_abort) = 0;
 	virtual void CloseLink(n6k::N6kLinkState &link) = 0;
 	virtual int64_t Exec(const string &sql, const StreamCancelCheck &should_cancel) = 0;

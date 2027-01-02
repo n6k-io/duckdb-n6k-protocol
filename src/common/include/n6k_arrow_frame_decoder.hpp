@@ -51,6 +51,9 @@ public:
 	// The decoded stream schema, valid once HasSchema(); nullptr before. Owned by the decoder.
 	const ArrowSchema *GetSchema() const;
 
+	// The schema's IPC message, which primes another decoder for the same stream; empty before HasSchema().
+	const std::string &SchemaMessage() const;
+
 	// Non-empty after PushFrame() returns false.
 	const std::string &ErrorMessage() const;
 
