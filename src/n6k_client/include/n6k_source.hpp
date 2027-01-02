@@ -24,6 +24,9 @@ struct N6kTableInfo {
 
 class DatabaseInstance;
 
+//! Registers `n6k_client_undecoded_bytes`.
+void RegisterN6kClientOptions(DatabaseInstance &db);
+
 class N6kSource : public CrossingSource {
 public:
 	N6kSource(DatabaseInstance &db, std::shared_ptr<CatalogSession> session, string catalog_name);

@@ -4,6 +4,9 @@
 #include "n6k_msgpack.hpp"
 
 #include "duckdb/common/error_data.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/storage/object_cache.hpp"
 
 #include <atomic>
 #include <condition_variable>
@@ -16,6 +19,7 @@
 
 namespace duckdb {
 
+class BufferManager;
 class DatabaseInstance;
 
 namespace n6k {
@@ -34,15 +38,42 @@ std::string PackLinkEnd(int64_t ns, uint32_t link, optional_ptr<const ErrorData>
 // The error a LINK_END or STREAM_END header carries; unset without one.
 ErrorData ErrorOf(const msgpack::object &header);
 
+//! What every link of a database holds undecoded, counted against its memory limit. None of it can spill.
+class N6kUndecodedBudget : public ObjectCacheEntry {
+public:
+	explicit N6kUndecodedBudget(DatabaseInstance &db);
+
+	static shared_ptr<N6kUndecodedBudget> Of(DatabaseInstance &db);
+	static string ObjectType() {
+		return "n6k_undecoded_budget";
+	}
+	string GetObjectType() override {
+		return ObjectType();
+	}
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx();
+	}
+
+	//! False when `bytes` more would pass `limit`, or the database has no memory for them.
+	bool TryReserve(idx_t bytes, idx_t limit);
+	void Release(idx_t bytes);
+
+private:
+	BufferManager &buffer_manager;
+	std::atomic<idx_t> held {0};
+};
+
 struct N6kLinkSlot;
 
-//! One end of a link. Both ends are the same: Deliver takes the peer's frames on the thread reading the socket,
-//! decodes them and hands them to the stream's receiver; a stream not open yet holds them for it.
+//! One end of a link. Both ends are the same: Deliver takes the peer's frames on the thread reading the socket and
+//! hands them to the stream's receiver; a stream not open yet holds them for it. Rows are handed over undecoded while
+//! `undecoded_limit` and the database's budget allow, else decoded first.
 class N6kLinkState : public CrossingLink, public std::enable_shared_from_this<N6kLinkState> {
 public:
 	using SendBytes = std::function<void(std::string)>;
 
-	N6kLinkState(DatabaseInstance &db, int64_t ns, uint32_t link, idx_t streams, SendBytes send);
+	N6kLinkState(DatabaseInstance &db, int64_t ns, uint32_t link, idx_t streams, SendBytes send,
+	             idx_t undecoded_limit = 0);
 	~N6kLinkState() override;
 
 	idx_t Streams() override {
@@ -91,14 +122,15 @@ private:
 	void StreamClose(N6kLinkSlot &slot, optional_ptr<const ErrorData> error);
 	void StreamDetach(N6kLinkSlot &slot, idx_t open);
 	std::string EncodeRows(N6kLinkSlot &slot, DataChunk &rows);
-	void DecodeRows(N6kLinkSlot &slot, const std::string &payload, size_t offset, CrossingReceiver &receiver,
-	                DataChunk &rows);
+	void DeliverFrame(N6kLinkSlot &slot, std::string payload, size_t header_len, CrossingReceiver &receiver);
 
 	DatabaseInstance &db;
 	const int64_t ns;
 	const uint32_t link;
 	const idx_t streams;
 	const SendBytes send;
+	const idx_t undecoded_limit;
+	const shared_ptr<N6kUndecodedBudget> undecoded;
 
 	std::mutex lock;
 	std::condition_variable delivered;

@@ -9,12 +9,15 @@
 #include "duckdb/function/table/arrow/arrow_duck_schema.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <deque>
 #include <thread>
+#include <vector>
 
 namespace duckdb {
 namespace n6k {
@@ -95,7 +98,178 @@ struct Inbound {
 	size_t header_len = 0;
 };
 
+//! Decodes one stream's rows, on several threads at once after the first frame has primed it. Rows still undecoded
+//! keep it alive after the stream.
+class StreamDecoder {
+public:
+	StreamDecoder(DatabaseInstance &db, uint32_t link_p, idx_t stream_p, vector<LogicalType> types_p)
+	    : link(link_p), stream(stream_p), types(std::move(types_p)), codec(db) {
+	}
+
+	bool Primed() const {
+		return !schema_message.empty();
+	}
+
+	void Decode(const std::string &payload, size_t offset, DataChunk &rows) {
+		auto worker = Borrow();
+		Push(worker->decoder, payload.data() + offset, payload.size() - offset);
+		if (!Primed()) {
+			Prime(worker->decoder);
+		}
+		if (!worker->scan) {
+			worker->scan = make_uniq<ArrowScanLocalState>(make_uniq<ArrowArrayWrapper>(), *codec.context);
+			for (idx_t c = 0; c < types.size(); c++) {
+				worker->scan->column_ids.push_back(c);
+			}
+		}
+		Convert(*worker, rows);
+		// One that threw is never returned: a decoder is unusable after an error.
+		std::lock_guard<std::mutex> guard(lock);
+		idle.push_back(std::move(worker));
+	}
+
+private:
+	struct Worker {
+		N6kArrowFrameDecoder decoder;
+		unique_ptr<ArrowScanLocalState> scan;
+	};
+
+	unique_ptr<Worker> Borrow() {
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			if (!idle.empty()) {
+				auto worker = std::move(idle.back());
+				idle.pop_back();
+				return worker;
+			}
+		}
+		auto worker = make_uniq<Worker>();
+		Push(worker->decoder, schema_message.data(), schema_message.size());
+		return worker;
+	}
+
+	void Push(N6kArrowFrameDecoder &decoder, const char *data, size_t len) const {
+		if (!decoder.PushFrame(reinterpret_cast<const uint8_t *>(data), len)) {
+			throw IOException("n6k: stream %llu of link %llu sent bad Arrow: %s", stream, link, decoder.ErrorMessage());
+		}
+	}
+
+	void Prime(const N6kArrowFrameDecoder &decoder) {
+		if (!decoder.HasSchema()) {
+			throw IOException("n6k: stream %llu of link %llu sent rows before a schema", stream, link);
+		}
+		ArrowTableFunction::PopulateArrowTableSchema(*codec.context, arrow_table, *decoder.GetSchema());
+		wire_types = arrow_table.GetTypes();
+		if (wire_types.size() != types.size()) {
+			throw IOException("n6k: stream %llu of link %llu sent %llu columns, %llu expected", stream, link,
+			                  wire_types.size(), types.size());
+		}
+		any_cast = wire_types != types;
+		schema_message = decoder.SchemaMessage();
+	}
+
+	void Convert(Worker &worker, DataChunk &rows) {
+		auto wrapper = make_shared_ptr<ArrowArrayWrapper>();
+		if (!worker.decoder.TryPopBatch(&wrapper->arrow_array)) {
+			throw IOException("n6k: stream %llu of link %llu sent a frame with no rows", stream, link);
+		}
+		const auto count = static_cast<idx_t>(wrapper->arrow_array.length);
+		if (count > STANDARD_VECTOR_SIZE) {
+			throw IOException("n6k: stream %llu of link %llu sent %llu rows in one frame", stream, link, count);
+		}
+		auto &scan = *worker.scan;
+		scan.Reset();
+		scan.chunk = std::move(wrapper);
+		auto &columns = arrow_table.GetColumns();
+		rows.SetChildCardinality(count);
+		if (!any_cast) {
+			ArrowTableFunction::ArrowToDuckDB(scan, columns, rows);
+			rows.Verify();
+			return;
+		}
+		auto &context = *codec.context;
+		DataChunk wire;
+		wire.Initialize(context, wire_types);
+		wire.SetChildCardinality(count);
+		ArrowTableFunction::ArrowToDuckDB(scan, columns, wire);
+		for (idx_t c = 0; c < rows.ColumnCount(); c++) {
+			if (wire_types[c] != types[c]) {
+				VectorOperations::Cast(context, wire.data[c], rows.data[c], count);
+			} else {
+				rows.data[c].Reference(wire.data[c]);
+			}
+		}
+		rows.Verify();
+	}
+
+	const uint32_t link;
+	const idx_t stream;
+	const vector<LogicalType> types;
+	Connection codec;
+
+	// Set by the first frame, before any other thread can hold rows of this stream.
+	ArrowTableSchema arrow_table;
+	vector<LogicalType> wire_types;
+	bool any_cast = false;
+	std::string schema_message;
+
+	std::mutex lock;
+	std::vector<unique_ptr<Worker>> idle;
+};
+
+class UndecodedRows : public CrossingRows {
+public:
+	UndecodedRows(std::shared_ptr<StreamDecoder> decoder_p, std::string payload_p, size_t offset_p,
+	              shared_ptr<N6kUndecodedBudget> budget_p, idx_t reserved_p)
+	    : decoder(std::move(decoder_p)), payload(std::move(payload_p)), offset(offset_p), budget(std::move(budget_p)),
+	      reserved(reserved_p) {
+	}
+	~UndecodedRows() override {
+		budget->Release(reserved);
+	}
+
+	void Decode(DataChunk &out) override {
+		decoder->Decode(payload, offset, out);
+	}
+
+private:
+	std::shared_ptr<StreamDecoder> decoder;
+	std::string payload;
+	size_t offset;
+	shared_ptr<N6kUndecodedBudget> budget;
+	idx_t reserved;
+};
+
 } // namespace
+
+N6kUndecodedBudget::N6kUndecodedBudget(DatabaseInstance &db) : buffer_manager(BufferManager::GetBufferManager(db)) {
+}
+
+shared_ptr<N6kUndecodedBudget> N6kUndecodedBudget::Of(DatabaseInstance &db) {
+	return db.GetObjectCache().GetOrCreate<N6kUndecodedBudget>(ObjectType(), db);
+}
+
+bool N6kUndecodedBudget::TryReserve(idx_t bytes, idx_t limit) {
+	if (held.fetch_add(bytes) + bytes > limit) {
+		held -= bytes;
+		return false;
+	}
+	try {
+		buffer_manager.ReserveMemory(bytes);
+	} catch (const OutOfMemoryException &) {
+		held -= bytes;
+		return false;
+	} catch (...) {
+		held -= bytes;
+		throw;
+	}
+	return true;
+}
+
+void N6kUndecodedBudget::Release(idx_t bytes) {
+	buffer_manager.FreeReservedMemory(bytes);
+	held -= bytes;
+}
 
 ErrorData ErrorOf(const msgpack::object &header) {
 	if (!HasKey(header, "exception_type")) {
@@ -191,14 +365,7 @@ struct N6kLinkSlot {
 	// Used by the one thread at a time that sends, and the one that delivers.
 	unique_ptr<Connection> send_codec;
 	unique_ptr<ArrowIpcStreamEncoder> encoder;
-	unique_ptr<Connection> recv_codec;
-	unique_ptr<N6kArrowFrameDecoder> decoder;
-	unique_ptr<ArrowScanLocalState> scan_state;
-	ArrowTableSchema arrow_table;
-	vector<LogicalType> wire_types;
-	vector<bool> needs_cast;
-	bool any_cast = false;
-	unique_ptr<DataChunk> scratch;
+	std::shared_ptr<StreamDecoder> decoder;
 };
 
 class N6kLinkStream : public CrossingStream {
@@ -224,8 +391,10 @@ private:
 	idx_t open;
 };
 
-N6kLinkState::N6kLinkState(DatabaseInstance &db_p, int64_t ns_p, uint32_t link_p, idx_t streams_p, SendBytes send_p)
-    : db(db_p), ns(ns_p), link(link_p), streams(streams_p), send(std::move(send_p)), control_idle_ms(NowMs()),
+N6kLinkState::N6kLinkState(DatabaseInstance &db_p, int64_t ns_p, uint32_t link_p, idx_t streams_p, SendBytes send_p,
+                           idx_t undecoded_limit_p)
+    : db(db_p), ns(ns_p), link(link_p), streams(streams_p), send(std::move(send_p)), undecoded_limit(undecoded_limit_p),
+      undecoded(undecoded_limit > 0 ? N6kUndecodedBudget::Of(db) : nullptr), control_idle_ms(NowMs()),
       last_progress_ms(NowMs()) {
 }
 
@@ -326,13 +495,7 @@ void N6kLinkState::Pump(const std::shared_ptr<N6kLinkSlot> &slot_p) {
 			ErrorData failure;
 			try {
 				if (receiver) {
-					CrossingFrame frame;
-					frame.header.assign(next.payload, sizeof(uint32_t), next.header_len);
-					const auto arrow_at = sizeof(uint32_t) + next.header_len;
-					if (next.payload.size() > arrow_at) {
-						DecodeRows(slot, next.payload, arrow_at, *receiver, frame.rows);
-					}
-					receiver->Deliver(frame);
+					DeliverFrame(slot, std::move(next.payload), next.header_len, *receiver);
 				}
 				if (slot.id != CONTROL_STREAM && !link_ended) {
 					send(PackStreamCredit(ns, link, slot.id, 1));
@@ -604,78 +767,24 @@ std::string N6kLinkState::EncodeRows(N6kLinkSlot &slot, DataChunk &rows) {
 	return out;
 }
 
-void N6kLinkState::DecodeRows(N6kLinkSlot &slot, const std::string &payload, size_t offset, CrossingReceiver &receiver,
-                              DataChunk &rows) {
-	if (!slot.recv_codec) {
-		slot.recv_codec = make_uniq<Connection>(db);
-	}
-	auto &context = *slot.recv_codec->context;
-	if (!slot.decoder) {
-		slot.decoder = make_uniq<N6kArrowFrameDecoder>();
-	}
-	if (!slot.decoder->PushFrame(reinterpret_cast<const uint8_t *>(payload.data()) + offset, payload.size() - offset)) {
-		throw IOException("n6k: stream %llu of link %llu sent bad Arrow: %s", slot.id, link,
-		                  slot.decoder->ErrorMessage());
-	}
-	const auto &types = receiver.Types();
-	rows.Initialize(Allocator::DefaultAllocator(), types);
-	if (!slot.scan_state) {
-		if (!slot.decoder->HasSchema()) {
-			throw IOException("n6k: stream %llu of link %llu sent rows before a schema", slot.id, link);
+void N6kLinkState::DeliverFrame(N6kLinkSlot &slot, std::string payload, size_t header_len, CrossingReceiver &receiver) {
+	CrossingFrame frame;
+	frame.header.assign(payload, sizeof(uint32_t), header_len);
+	const auto arrow_at = sizeof(uint32_t) + header_len;
+	if (payload.size() > arrow_at) {
+		if (!slot.decoder) {
+			slot.decoder = std::make_shared<StreamDecoder>(db, link, slot.id, receiver.Types());
 		}
-		ArrowTableFunction::PopulateArrowTableSchema(context, slot.arrow_table, *slot.decoder->GetSchema());
-		slot.wire_types = slot.arrow_table.GetTypes();
-		if (slot.wire_types.size() != types.size()) {
-			throw IOException("n6k: stream %llu of link %llu sent %llu columns, %llu expected", slot.id, link,
-			                  slot.wire_types.size(), types.size());
+		const idx_t bytes = payload.capacity();
+		if (undecoded && slot.decoder->Primed() && undecoded->TryReserve(bytes, undecoded_limit)) {
+			receiver.DeliverRows(
+			    frame.header, make_uniq<UndecodedRows>(slot.decoder, std::move(payload), arrow_at, undecoded, bytes));
+			return;
 		}
-		slot.needs_cast.resize(types.size(), false);
-		for (idx_t c = 0; c < types.size(); c++) {
-			if (slot.wire_types[c] != types[c]) {
-				slot.needs_cast[c] = true;
-				slot.any_cast = true;
-			}
-		}
-		slot.scan_state = make_uniq<ArrowScanLocalState>(make_uniq<ArrowArrayWrapper>(), context);
-		for (idx_t c = 0; c < types.size(); c++) {
-			slot.scan_state->column_ids.push_back(c);
-		}
+		frame.rows.Initialize(Allocator::DefaultAllocator(), receiver.Types());
+		slot.decoder->Decode(payload, arrow_at, frame.rows);
 	}
-	auto wrapper = make_shared_ptr<ArrowArrayWrapper>();
-	if (!slot.decoder->TryPopBatch(&wrapper->arrow_array)) {
-		throw IOException("n6k: stream %llu of link %llu sent a frame with no rows", slot.id, link);
-	}
-	const auto count = static_cast<idx_t>(wrapper->arrow_array.length);
-	if (count > STANDARD_VECTOR_SIZE) {
-		throw IOException("n6k: stream %llu of link %llu sent %llu rows in one frame", slot.id, link, count);
-	}
-	auto &state = *slot.scan_state;
-	state.Reset();
-	state.chunk = std::move(wrapper);
-	state.chunk_offset = 0;
-	auto &columns = slot.arrow_table.GetColumns();
-	if (!slot.any_cast) {
-		rows.SetChildCardinality(count);
-		ArrowTableFunction::ArrowToDuckDB(state, columns, rows);
-		rows.Verify();
-		return;
-	}
-	if (!slot.scratch) {
-		slot.scratch = make_uniq<DataChunk>();
-		slot.scratch->Initialize(context, slot.wire_types);
-	}
-	slot.scratch->Reset();
-	slot.scratch->SetChildCardinality(count);
-	ArrowTableFunction::ArrowToDuckDB(state, columns, *slot.scratch);
-	rows.SetChildCardinality(count);
-	for (idx_t c = 0; c < rows.ColumnCount(); c++) {
-		if (slot.needs_cast[c]) {
-			VectorOperations::Cast(context, slot.scratch->data[c], rows.data[c], count);
-		} else {
-			rows.data[c].Reference(slot.scratch->data[c]);
-		}
-	}
-	rows.Verify();
+	receiver.Deliver(frame);
 }
 
 } // namespace n6k

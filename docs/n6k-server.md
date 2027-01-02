@@ -243,6 +243,20 @@ the one running the serving `CALL`, which is busy until the session ends.
 
 Payload bytes exclude stream and WebSocket framing.
 
+## Memory settings
+
+Both are bytes, set with `SET GLOBAL`, and apply to transactions opened afterwards.
+
+| Setting | Set on | Default | Meaning |
+|---|---|---|---|
+| `n6k_server_stream_buffer_bytes` | server | 64 MiB | what the server sends of one result ahead of what the client has read; at least 1 |
+| `n6k_client_undecoded_bytes` | client | 256 MiB | received rows held undecoded for the query threads, across every pull in the database; at most a quarter of `memory_limit`. Past it, rows are decoded as they arrive and can spill. `0` always does that |
+
+The server's buffer fills the **client's** memory: each result read slowly can hold about that much there,
+and a query that stops early can waste that much transfer. A browser may have nowhere to spill, so lower it
+if clients run several large pulls at once. What the server has queued for one connection is separately
+limited to 256 MiB, past which it closes the connection: results read over a slow network add up to that.
+
 ## `n6k_serve_socket`
 
 ```sql

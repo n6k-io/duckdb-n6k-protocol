@@ -19,6 +19,7 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/uuid.hpp"
+#include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
@@ -1519,6 +1520,11 @@ void ServeReactor::RunServedLink(const std::shared_ptr<ServedLink> &link) {
 		}
 		auto run = std::make_shared<FarRun>(db_, link->catalog, std::move(options));
 		MarkServed(*run->connection.context);
+		Value stream_buffer;
+		if (db_.TryGetCurrentSetting(STREAM_BUFFER_OPTION, stream_buffer)) {
+			ClientConfig::GetConfig(*run->connection.context).max_streaming_buffer_size =
+			    stream_buffer.GetValue<uint64_t>();
+		}
 		string cancel_reason;
 		bool cancelled;
 		{
